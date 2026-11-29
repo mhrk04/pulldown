@@ -218,7 +218,7 @@ manifest. So after a rebuild, the next import still recognizes items already cop
 
 The SwiftPM package has the modules below.
 
-- `PulldownCore`: library layout, index (SQLite via GRDB.swift), hashing, metadata
+- `PulldownCore`: library layout, index (system SQLite3 via a thin wrapper; GRDB dropped so the build needs no network), hashing, metadata
   reading, import planner (diff), import executor, deletion planner. It has no
   ImageCaptureCore dependency.
 - `PulldownDevice`: an ImageCaptureCore adapter behind a `PhotoSource` protocol
@@ -231,8 +231,9 @@ The SwiftPM package has the modules below.
 
 - Exact Info.plist keys and entitlements that ImageCaptureCore authorization needs on
   macOS 27 (verify empirically with a real device).
-- Whether to use XCTest or Swift Testing under Command Line Tools (use whichever
-  `swift test` supports here).
+- Test framework (resolved 2026-11-28): XCTest is unavailable without Xcode. Swift Testing works
+  when the test target passes `-plugin-path /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing`.
+  System SQLite 3.54 has FTS5.
 - Visual design details within normal macOS conventions (SF Symbols, system colors,
   light and dark mode).
 - Thumbnail size and cache eviction policy.
