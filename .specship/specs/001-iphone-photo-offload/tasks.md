@@ -37,7 +37,7 @@
 
 ## Review Focus
 
-1. **Filenames from the device that are hostile or odd** (`../x`, `a/b`, `:`, an empty name, 300 bytes, emoji or NFD Unicode). They must become one safe path component inside Originals. Pinned in Task 2.2 (`sanitizeRejectsTraversal`, `sanitizeTruncatesLongNames`).
+1. **Filenames from the device that are hostile or odd** (`../x`, `a/b`, `:`, an empty name, 300 bytes, emoji or NFD Unicode). They must become one safe path component inside Originals. Pinned in Task 2.1 (`sanitizeRejectsTraversal`, `sanitizeTruncatesLongNames`).
 2. **The drive is ejected mid-import** (a write throws, not the device). Expect the session to be `.interrupted`, an empty incoming/, and no row. Pinned in Task 3.3 (`driveWriteFailureInterrupts`).
 3. **Two items with the same name in one batch and month, with different bytes.** Expect `IMG_1.HEIC` and `IMG_1-1.HEIC`, deterministic across reruns. Pinned in Task 3.3 (`sameNameSameBatch`).
 4. **Manifest truncated mid-line by a crash.** Rebuild skips only that line. Pinned in Task 5.4 (`rebuildSkipsCorruptLine`).
@@ -77,19 +77,7 @@
 
 ## Milestone 2: Library, Index, Manifest
 
-### Task 2.1: Library create/open + location store (AC1, AC2, AC3, AC14)
-
-**Files:** Create `Sources/PulldownCore/Library/Library.swift`, `Library/LibraryLocationStore.swift`. Test `LibraryTests.swift`
-
-**Interfaces:**
-- Consumes: `SQLiteDB`.
-- Produces: `final class Library: @unchecked Sendable { static let folderName = "Pulldown Library"; static func create(inParent: URL) throws -> Library; static func open(at root: URL) throws -> Library; let root: URL; let id: UUID; var originalsURL: URL; var incomingURL: URL; var thumbsURL: URL; var manifestURL: URL; var indexURL: URL; let index: IndexStore; let manifest: Manifest }`. `open` throws `LibraryError.notALibrary` when library.json is missing, and empties `incoming/`. `create` on a parent that already contains `Pulldown Library` opens it instead.
-- `struct LibraryLocationStore { init(defaults: UserDefaults); func save(_ url: URL) throws; func resolve() -> LocationResolution }`; `enum LocationResolution: Equatable { case none, available(URL), unavailable(volumeName: String, path: String) }`. Bookmark uses `.withSecurityScope`, refreshes when stale, and stores the last-known volume name (`URLResourceValues.volumeName`) alongside it.
-
-- [ ] **Step 1:** Tests TC-001-1, TC-001-1b, TC-001-2 (resolution `.unavailable(volumeName:)` for a deleted dir), TC-001-3, TC-001-14, EC-001-8 (stale bookmark refreshed; simulate with a moved dir).
-- [ ] **Step 2:** → FAIL. **Step 3:** Implement (IndexStore/Manifest come from 2.3/2.4; this task stubs them with `init(url:)` that only creates files). **Step 4:** → PASS. **Step 5:** Commit.
-
-### Task 2.2: Hashing, filenames, media inspection
+### Task 2.1: Hashing, filenames, media inspection
 
 **Files:** Create `Core/Files/Hashing.swift`, `Core/Files/FileNamer.swift`, `Core/Media/MediaInspector.swift`, `Tests/PulldownCoreTests/Fixtures/Fixtures.swift` (generates a tiny JPEG with EXIF date via `CGImageDestination` and a 1-second MOV via `AVAssetWriter` at test time). Tests `FileNamerTests.swift`, `MediaInspectorTests.swift`, `HashingTests.swift`
 
@@ -97,12 +85,12 @@
 - `func sha256(of url: URL) throws -> String` (lowercase hex, streamed in 1 MiB chunks).
 - `enum FileNamer { static func sanitize(_ name: String) -> String; static func folder(for date: Date, calendar: Calendar) -> String /* "2024/2024-03" */; static func resolveDestination(fileName: String, folder: URL, sha256: String, hashOf: (URL) throws -> String) throws -> Destination }`; `enum Destination: Equatable { case new(URL), existingIdentical(URL) }`. Probe `name`, `name-1`, … The first non-existent path → `.new`. An existing path with an equal sha → `.existingIdentical`.
 - `sanitize` maps `/`, `:` and control characters to `_`, strips leading dots, NFC-normalizes, keeps the extension, caps at 200 UTF-8 bytes, and turns empty into `"unnamed"`.
-- `protocol MediaInspecting: Sendable { func inspect(_ url: URL) throws -> MediaInfo }`; `struct MediaInfo: Sendable, Equatable { var kind: MediaKind; var captureDate: Date?; var width: Int?; var height: Int?; var durationSeconds: Double?; var cameraMake: String?; var cameraModel: String?; var latitude: Double?; var longitude: Double? }`; `enum MediaKind: String, Sendable, Codable { case photo, video, livePhotoStill = "live_photo_still", livePhotoVideo = "live_photo_video", other }`; `struct MediaInspector: MediaInspecting` (ImageIO for images, `AVURLAsset` for movies, run synchronously via the `load` API bridged with a semaphore-free `Task` wrapper — or the `AVAsset` properties if they're still available). Throws `MediaError.undecodable`.
+- `protocol MediaInspecting: Sendable { func inspect(_ url: URL) async throws -> MediaInfo }`; `struct MediaInfo: Sendable, Equatable { var kind: MediaKind; var captureDate: Date?; var width: Int?; var height: Int?; var durationSeconds: Double?; var cameraMake: String?; var cameraModel: String?; var latitude: Double?; var longitude: Double? }`; `enum MediaKind: String, Sendable, Codable { case photo, video, livePhotoStill = "live_photo_still", livePhotoVideo = "live_photo_video", other }`; `struct MediaInspector: MediaInspecting` (ImageIO `CGImageSourceCopyPropertiesAtIndex` for images; `AVURLAsset` with `try await asset.load(.duration, .tracks)` for movies). Throws `MediaError.undecodable`.
 
 - [ ] **Step 1:** Tests: `sanitizeRejectsTraversal` (`"../x"` → `"_.._x"` contains no `/`, and the resolved URL's standardized path has the originals prefix), `sanitizeTruncatesLongNames`, `sanitizeEmpty`, `folderForDate`, TC-001-8 collision chain, `existingIdenticalDetected` (TC-001-15 at unit level), `inspectsJPEGDate`, `inspectsMovieDuration`, `rejectsRandomBytes`, `sha256KnownVector` ("abc" → `ba7816bf…15ad`).
 - [ ] **Step 2–5:** FAIL → implement → PASS → commit.
 
-### Task 2.3: IndexStore schema and item/device/session CRUD
+### Task 2.2: IndexStore schema and item/device/session CRUD
 
 **Files:** Create `Core/Index/IndexStore.swift`, `Core/Index/Records.swift`. Test `IndexStoreTests.swift`
 
@@ -116,7 +104,7 @@
 - [ ] **Step 1:** Tests: `insertAndFetchByKey`, `knownKeysPerDevice`, `dedupRowsShareSha`, `markDeletedSetsTimestamp`, `ftsTriggerIndexesFilename`, `sessionRoundTrip`.
 - [ ] **Step 2–5:** FAIL → implement → PASS → commit.
 
-### Task 2.4: Manifest (AC10 manifest part, AC23 manifest part)
+### Task 2.3: Manifest (AC10 manifest part, AC23 manifest part)
 
 **Files:** Create `Core/Index/Manifest.swift`. Test `ManifestTests.swift`
 
@@ -125,7 +113,19 @@
 - `final class Manifest: @unchecked Sendable { init(url: URL) throws; func append(_ e: ManifestEntry) throws /* write + fsync */; static func read(url: URL) throws -> (entries: [ManifestEntry], skippedLines: Int) }`
 
 - [ ] **Step 1:** Tests: `appendReadRoundTrip`, `appendIsDurable` (reopen and read), `readSkipsTruncatedLastLine` (EC-001-11).
-- [ ] **Step 2–5:** FAIL → implement → PASS → commit `[specship] milestone 2 complete: library, index, manifest`.
+- [ ] **Step 2–5:** FAIL → implement → PASS → commit.
+
+### Task 2.4: Library create/open + location store (AC1, AC2, AC3, AC14)
+
+**Files:** Create `Sources/PulldownCore/Library/Library.swift`, `Library/LibraryLocationStore.swift`. Test `LibraryTests.swift`
+
+**Interfaces:**
+- Consumes: `SQLiteDB`, `IndexStore` (2.2), `Manifest` (2.3).
+- Produces: `final class Library: @unchecked Sendable { static let folderName = "Pulldown Library"; static func create(inParent: URL) throws -> Library; static func open(at root: URL) throws -> Library; let root: URL; let id: UUID; var originalsURL: URL; var incomingURL: URL; var thumbsURL: URL; var manifestURL: URL; var indexURL: URL; let index: IndexStore; let manifest: Manifest }`. `open` throws `LibraryError.notALibrary` when library.json is missing, and empties `incoming/`. `create` on a parent that already contains `Pulldown Library` opens it instead.
+- `struct LibraryLocationStore { init(defaults: UserDefaults); func save(_ url: URL) throws; func resolve() -> LocationResolution }`; `enum LocationResolution: Equatable { case none, available(URL), unavailable(volumeName: String, path: String) }`. Bookmark uses `.withSecurityScope`, refreshes when stale, and stores the last-known volume name (`URLResourceValues.volumeName`) alongside it.
+
+- [ ] **Step 1:** Tests TC-001-1, TC-001-1b, TC-001-2 (resolution `.unavailable(volumeName:)` for a deleted dir), TC-001-3, TC-001-14, EC-001-8 (stale bookmark refreshed; simulate with a moved dir).
+- [ ] **Step 2:** → FAIL. **Step 3:** Implement. **Step 4:** → PASS. **Step 5:** Commit `[specship] milestone 2 complete: library, index, manifest`.
 
 ## Milestone 3: Import Planner + Executor (Fake device)
 
@@ -246,7 +246,7 @@
 
 **Interfaces:**
 - `struct RebuildReport: Sendable, Equatable { var restoredFromManifest: Int; var addedFromDisk: Int; var skippedManifestLines: Int; var missingFiles: Int }`
-- `struct IndexRebuilder { func rebuild(_ library: Library, inspector: any MediaInspecting) throws -> RebuildReport }`: `index.resetAll()`. Replay manifest entries in order (session → upsert, imported → insert if the file exists, else count as missing; deleted → markDeleted by key). Then walk `Originals/`. Any file whose relative path isn't indexed gets hashed and inspected, and inserted with nil device fields.
+- `struct IndexRebuilder { func rebuild(_ library: Library, inspector: any MediaInspecting) async throws -> RebuildReport }`: `index.resetAll()`. Replay manifest entries in order (session → upsert, imported → insert if the file exists, else count as missing; deleted → markDeleted by key). Then walk `Originals/`. Any file whose relative path isn't indexed gets hashed and inspected, and inserted with nil device fields.
 
 - [ ] **Step 1:** Tests TC-001-30 (the whole flow, using executor + Fake), `rebuildSkipsCorruptLine`.
 - [ ] **Step 2–5:** FAIL → implement → PASS → commit `[specship] milestone 5 complete: browser data, thumbnails, rebuild`.
@@ -255,7 +255,7 @@
 
 ### Task 6.1: AppModel (state machine, no views)
 
-**Files:** Create `Sources/PulldownApp/AppModel.swift`. Test `Tests/PulldownAppTests/AppModelTests.swift` (test target depends on a new library target `PulldownAppCore` at `Sources/PulldownAppCore`; move `AppModel` there so it's testable, and keep the views in `PulldownApp`)
+**Files:** Create library target `PulldownAppCore` (`Sources/PulldownAppCore/AppModel.swift`, depends on Core + Device; the `Pulldown` executable depends on it). Test `Tests/PulldownAppCoreTests/AppModelTests.swift` (with the plugin flag). Views stay in `Sources/PulldownApp`.
 
 **Interfaces:**
 - `enum LibraryState: Equatable { case notChosen, unavailable(volumeName: String), ready }`
