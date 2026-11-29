@@ -1,0 +1,40 @@
+// swift-tools-version:6.0
+import PackageDescription
+
+let testingPluginFlags: [SwiftSetting] = [
+    .unsafeFlags(["-plugin-path", "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing"])
+]
+
+let package = Package(
+    name: "Pulldown",
+    platforms: [.macOS(.v14)],
+    products: [
+        .library(name: "PulldownCore", targets: ["PulldownCore"]),
+        .library(name: "PulldownDevice", targets: ["PulldownDevice"]),
+        .executable(name: "Pulldown", targets: ["Pulldown"]),
+    ],
+    targets: [
+        .target(
+            name: "PulldownCore",
+            path: "Sources/PulldownCore",
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
+        .target(
+            name: "PulldownDevice",
+            dependencies: ["PulldownCore"],
+            path: "Sources/PulldownDevice"
+        ),
+        .executableTarget(
+            name: "Pulldown",
+            dependencies: ["PulldownCore", "PulldownDevice"],
+            path: "Sources/PulldownApp"
+        ),
+        .testTarget(
+            name: "PulldownCoreTests",
+            dependencies: ["PulldownCore"],
+            path: "Tests/PulldownCoreTests",
+            swiftSettings: testingPluginFlags
+        ),
+    ],
+    swiftLanguageModes: [.v6]
+)
