@@ -1,0 +1,12 @@
+#!/bin/sh
+# Prefix every commit message with a running sequence number: "#006 [specship] ..."
+# Number = commits already on the current branch + 1. Skips merges/fixups and already-numbered messages.
+msg_file="$1"
+first=$(head -n1 "$msg_file")
+case "$first" in
+  \#[0-9][0-9][0-9]\ *|Merge*|fixup!*|squash!*) exit 0 ;;
+esac
+count=$(git rev-list --count HEAD 2>/dev/null || echo 0)
+num=$(printf "%03d" $((count + 1)))
+tmp=$(mktemp)
+{ printf "#%s %s\n" "$num" "$first"; tail -n +2 "$msg_file"; } > "$tmp" && mv "$tmp" "$msg_file"

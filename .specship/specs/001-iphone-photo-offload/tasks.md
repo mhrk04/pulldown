@@ -33,7 +33,14 @@
   - iCloud summary: `<K> items are stored only in iCloud and were skipped.`
   - Converted tip: `Your iPhone converted some photos while sending. For exact originals, set Settings > Apps > Photos > Transfer to Mac or PC to Keep Originals.`
 - Sizes are formatted with `ByteCountFormatter` `.file` style (decimal, e.g. "3.2 GB").
-- Commit messages are prefixed `[specship]`.
+- **Git history (user requirement: one readable, sequential trail of progress):**
+  - The `commit-msg` hook (`scripts/git-hooks/commit-msg`, installed by `scripts/install-hooks.sh`) prefixes every commit with a running number `#NNN`. Never type the number yourself, and never bypass the hook (`--no-verify`).
+  - Message format: `[specship] M<milestone>.<task> <type>: <summary>`, where type is one of `test` (failing test, RED), `feat` (implementation, GREEN), `fix`, `refactor`, `docs` or `chore`. Example: `#012 [specship] M3.2 feat: oldest-N planner keeps Live Photo pairs`.
+  - Each task makes at least two commits in order: the RED `test` commit (tests compile and fail), then the GREEN `feat` commit (all tests pass). UI tasks without unit tests make one `feat` commit with screenshots noted in the body.
+  - Commit only on `main`, one task at a time, in plan order. No amend, rebase, squash or force-push, so the numbers stay sequential and never get reused.
+  - Stage files by name. Never commit `.build/`, `build/` or `.specship/artifacts/`.
+  - When a milestone's gate passes, add an annotated tag: `git tag -a m<N>-<slug> -m "Milestone N complete: <name>"` (for example `m1-scaffold`, `m2-library`, `m3-import`, `m4-delete-device`, `m5-browser-data`, `m6-app-ui`, `m7-acceptance`).
+  - View progress: `git log --oneline` (every step) and `git tag -n` (milestones).
 
 ## Review Focus
 
@@ -61,7 +68,7 @@
 - [ ] **Step 4:** `swift test`. Expected: `✔ Test run with 1 test … passed`.
 - [ ] **Step 5:** Write `scripts/bundle.sh`: `swift build -c release`, assemble `build/Pulldown.app/Contents/{MacOS/Pulldown,Info.plist}`, `codesign --force --sign - build/Pulldown.app`. Info.plist has `CFBundleIdentifier=com.pulldown.app`, `CFBundleName=Pulldown`, `CFBundleExecutable=Pulldown`, `LSMinimumSystemVersion=14.0`, `NSPrincipalClass=NSApplication`.
 - [ ] **Step 6:** Verify: `scripts/bundle.sh && open build/Pulldown.app`. A window titled Pulldown appears (take a screenshot with `screencapture -l` or report by hand), then quit it.
-- [ ] **Step 7:** Write `.specship/artifacts/build-status.json` `{"tests":"pass","build":"pass"}`. Commit `[specship] milestone 1: scaffold runs`.
+- [ ] **Step 7:** Write `.specship/artifacts/build-status.json` `{"tests":"pass","build":"pass"}`. Commit `[specship] M1.1 feat: scaffold builds and opens window` (include `scripts/` hooks already present).
 
 ### Task 1.2: SQLite wrapper
 
