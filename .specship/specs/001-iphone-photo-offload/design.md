@@ -231,6 +231,14 @@ The SwiftPM package has the modules below.
 
 - Exact Info.plist keys and entitlements that ImageCaptureCore authorization needs on
   macOS 27 (verify empirically with a real device).
+  - Device spike (2026-11-28): deferred. The read-only probe (`Pulldown --probe`) is built.
+    Its first run saw no iPhone on USB (a connection issue; no TCC denial and no usage key
+    named). The ImageCaptureCore authorization APIs (`requestContentsAuthorization` /
+    `requestControlAuthorization`) are `IC_UNAVAILABLE(macos)`, so macOS gating happens at
+    session open / Trust. Still unverified on a real device: ptpObjectHandle values,
+    groupUUID for Live Photos, the download filename for converted HEIC→JPG, the iCloud-only
+    and unplug error codes, and the delete result shape. Verified in Task 7.1 by running
+    `build/Pulldown.app/Contents/MacOS/Pulldown --probe` first.
 - Test framework (resolved 2026-11-28): XCTest is unavailable without Xcode. Swift Testing works
   when the test target passes `-plugin-path /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing`.
   System SQLite 3.54 has FTS5.
