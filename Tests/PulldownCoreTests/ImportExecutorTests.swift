@@ -184,7 +184,7 @@ private func folder(_ date: Date) -> String {
         let plan = try await planAll(src, library: lib)
         let executor = ImportExecutor(library: lib, source: src, inspector: StubInspector())
         let r = await executor.run(plan, progress: { p in
-            if p.completedItems == 2 { Task { await executor.cancel() } }
+            if p.completedItems == 2 { executor.requestCancel() }
         })
 
         #expect(r.session.status == .cancelled)
