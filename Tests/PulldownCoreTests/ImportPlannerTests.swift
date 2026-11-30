@@ -1,0 +1,124 @@
+import Foundation
+import Testing
+@testable import PulldownCore
+
+private let deviceID = "dev-A"
+private let libraryPath = "/Volumes/Photos/Pulldown"
+
+private func item(_ name: String, day: Int, size: Int64 = 1_000_000, pair: String? = nil) -> CatalogItem {
+    CatalogItem(
+        handle: "h-\(name)-\(day)", fileName: name, catalogSize: size,
+        creationDate: Date(timeIntervalSince1970: 1_700_000_000 + Double(day) * 86_400),
+        uti: name.hasSuffix(".MOV") ? "com.apple.quicktime-movie" : "public.heic",
+        livePairKey: pair)
+}
+
+private func keys(_ items: [CatalogItem]) -> Set<String> {
+    Set(items.map { deviceFileKey(deviceID: deviceID, item: $0) })
+}
+
+private func plan(
+    _ catalog: [CatalogItem], scope: ImportScope, known: [CatalogItem] = [],
+    freeBytes: Int64 = 100_000_000_000
+) throws -> ImportPlan {
+    try ImportPlanner().plan(
+        catalog: catalog, deviceID: deviceID, deviceName: "Test iPhone", scope: scope,
+        knownKeys: keys(known), freeBytes: freeBytes, libraryPath: libraryPath)
+}
+
+@Suite struct ImportPlannerTests {
+    // TC-001-4 (planner part)
+    @Test func countsNewAndKnown() throws {
+        let all = (1...5).map { item("IMG_\($0).HEIC", day: $0) }
+        let p = try plan(all, scope: .everything, known: [all[0], all[3]], freeBytes: 42_000_000_000)
+        #expect(p.newItems.count == 3)
+        #expect(p.alreadyInLibrary == 2)
+        #expect(p.destinationPath == libraryPath)
+        #expect(p.freeBytes == 42_000_000_000)
+        #expect(p.deviceID == deviceID)
+        #expect(p.deviceName == "Test iPhone")
+    }
+
+    // TC-001-5a
+    @Test func oldestNPicksOldestNew() throws {
+        let known = item("IMG_0.HEIC", day: 0)
+        let new = (1...10).map { item("IMG_\($0).HEIC", day: $0) }
+        let catalog = ([known] + new).shuffled()
+        let p = try plan(catalog, scope: .oldest(3), known: [known])
+        #expect(p.selected.map(\.fileName) == ["IMG_1.HEIC", "IMG_2.HEIC", "IMG_3.HEIC"])
+    }
+
+    // TC-001-5b
+    @Test func oldestNKeepsLivePair() throws {
+        let catalog = [
+            item("IMG_1.HEIC", day: 1),
+            item("IMG_2.HEIC", day: 2),
+            item("IMG_3.HEIC", day: 3, pair: "p3"),
+            item("IMG_3.MOV", day: 3, pair: "p3"),
+            item("IMG_4.HEIC", day: 4),
+        ]
+        let p = try plan(catalog, scope: .oldest(3))
+        #expect(p.selected.count == 4)
+        let names = Set(p.selected.map(\.fileName))
+        #expect(names.contains("IMG_3.HEIC"))
+        #expect(names.contains("IMG_3.MOV"))
+        #expect(!names.contains("IMG_4.HEIC"))
+    }
+
+    @Test func pairHalfAlreadyImportedNotForced() throws {
+        let still = item("IMG_3.HEIC", day: 3, pair: "p3")
+        let movie = item("IMG_3.MOV", day: 3, pair: "p3")
+        let p = try plan([still, movie], scope: .oldest(1), known: [still])
+        #expect(p.selected.map(\.fileName) == ["IMG_3.MOV"])
+    }
+
+    // TC-001-6
+    @Test func everythingSelectsAllNew() throws {
+        let new = (1...7).map { item("IMG_\($0).HEIC", day: $0, size: Int64($0) * 1_000) }
+        let known = [item("OLD_1.HEIC", day: 0), item("OLD_2.HEIC", day: 0)]
+        let p = try plan(new + known, scope: .everything, known: known)
+        #expect(p.selected.count == 7)
+        #expect(p.selectedBytes == new.reduce(0) { $0 + $1.catalogSize })
+        #expect(p.alreadyInLibrary == 2)
+    }
+
+    // TC-001-16
+    @Test func insufficientSpace() throws {
+        let catalog = (1...3).map { item("IMG_\($0).HEIC", day: $0, size: 500_000_000) }
+        let short = try plan(catalog, scope: .everything, freeBytes: 2_000_000_000)
+        #expect(short.selectedBytes == 1_500_000_000)
+        #expect(short.spaceCheck == .insufficient(shortBy: 500_000_000))
+        let ok = try plan(catalog, scope: .everything, freeBytes: 3_000_000_000)
+        #expect(ok.spaceCheck == .ok)
+        #expect(ImportPlanner.spaceMargin == 1_000_000_000)
+    }
+
+    // EC-001-5
+    @Test func oldestNLargerThanNew() throws {
+        let catalog = (1...4).map { item("IMG_\($0).HEIC", day: $0) }
+        let p = try plan(catalog, scope: .oldest(100))
+        #expect(p.selected.count == 4)
+    }
+
+    // EC-001-5b
+    @Test func oldestZeroRejected() {
+        let catalog = [item("IMG_1.HEIC", day: 1)]
+        #expect(throws: PlanError.invalidCount) { try plan(catalog, scope: .oldest(0)) }
+        #expect(throws: PlanError.invalidCount) { try plan(catalog, scope: .oldest(-1)) }
+    }
+
+    @Test func tieBreakByFileName() throws {
+        let p = try plan([item("B.HEIC", day: 1), item("A.HEIC", day: 1)], scope: .everything)
+        #expect(p.selected.map(\.fileName) == ["A.HEIC", "B.HEIC"])
+        #expect(p.newItems.map(\.fileName) == ["A.HEIC", "B.HEIC"])
+    }
+
+    @Test func nothingNew() throws {
+        let all = (1...3).map { item("IMG_\($0).HEIC", day: $0) }
+        let p = try plan(all, scope: .everything, known: all)
+        #expect(p.newItems.isEmpty)
+        #expect(p.selected.isEmpty)
+        #expect(p.alreadyInLibrary == 3)
+        #expect(p.spaceCheck == .ok)
+    }
+}
