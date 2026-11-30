@@ -246,6 +246,8 @@ public final class IndexStore: @unchecked Sendable {
             CREATE INDEX IF NOT EXISTS items_sha256 ON items(sha256);
             CREATE INDEX IF NOT EXISTS items_capture_date ON items(capture_date);
             CREATE INDEX IF NOT EXISTS items_source_device ON items(source_device_id);
+            CREATE INDEX IF NOT EXISTS items_relative_path ON items(relative_path);
+            CREATE INDEX IF NOT EXISTS items_live_pair_key ON items(live_pair_key);
 
             CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(filename, camera, device, datetext);
 
