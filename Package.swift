@@ -35,6 +35,12 @@ let package = Package(
             path: "Tests/PulldownCoreTests",
             swiftSettings: testingPluginFlags
         ),
+        .testTarget(
+            name: "PulldownDeviceTests",
+            dependencies: ["PulldownDevice", "PulldownCore"],
+            path: "Tests/PulldownDeviceTests",
+            swiftSettings: testingPluginFlags
+        ),
     ],
     swiftLanguageModes: [.v6]
 )
