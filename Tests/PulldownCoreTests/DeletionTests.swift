@@ -1,0 +1,277 @@
+import Foundation
+import Testing
+@testable import PulldownCore
+
+// Compile-time guard (EC-001-2): `ConfirmedDeletion(set:)` must NOT be constructible outside
+// Deletion.swift. Its init is `fileprivate`, so the only way to obtain one is
+// `DeletionConfirmation.confirm(_:)`. No test here calls the init directly, because such a
+// test would (correctly) fail to compile.
+
+private typealias FakeItem = FakePhotoSource.FakeItem
+
+private let devA = "dev-A"
+private let fixedNow = Date(timeIntervalSince1970: 1_760_000_000)
+
+/// A FakeItem whose catalog size equals its byte count.
+private func fake(
+    _ name: String, _ created: Date, _ bytes: Data, behavior: FakePhotoSource.FakeBehavior = .ok,
+    pair: String? = nil, handle: String? = nil
+) -> FakeItem {
+    FakeItem(
+        name: name, size: Int64(bytes.count), created: created, bytes: bytes,
+        behavior: behavior, livePairKey: pair, handle: handle,
+        uti: name.uppercased().hasSuffix(".MOV") ? "com.apple.quicktime-movie" : "public.jpeg")
+}
+
+/// `n` distinct JPEG photos IMG_1…IMG_n, oldest first, handle == file name.
+private func photos(_ n: Int) throws -> [FakeItem] {
+    try (1...n).map { fake("IMG_\($0).JPG", localDate(2024, 3, $0), try jpegData(seed: $0)) }
+}
+
+private func source(_ items: [FakeItem]) -> FakePhotoSource {
+    FakePhotoSource(deviceID: devA, name: "iPhone A", items: items)
+}
+
+@discardableResult
+private func importAll(_ lib: Library, _ src: FakePhotoSource) async throws -> ImportSessionResult {
+    let plan = try await planAll(src, library: lib)
+    return await ImportExecutor(library: lib, source: src, inspector: StubInspector()).run(plan)
+}
+
+@discardableResult
+private func importOldest(_ n: Int, _ lib: Library, _ src: FakePhotoSource) async throws -> ImportSessionResult {
+    let plan = try await planOldest(n, src, library: lib)
+    return await ImportExecutor(library: lib, source: src, inspector: StubInspector()).run(plan)
+}
+
+private func eligible(_ lib: Library, _ src: FakePhotoSource) async throws -> EligibleSet {
+    try DeletionPlanner().eligible(catalog: try await src.catalog(), deviceID: src.deviceID, index: lib.index)
+}
+
+private func confirm(_ set: EligibleSet) -> ConfirmedDeletion {
+    DeletionConfirmation(count: set.items.count, bytes: set.totalBytes).confirm(set)
+}
+
+private func runDelete(_ set: EligibleSet, _ lib: Library, _ src: FakePhotoSource) async -> DeletionResult {
+    await DeletionExecutor().run(confirm(set), source: src, library: lib, now: { fixedNow })
+}
+
+private func handles(_ items: [EligibleItem]) -> [String] { items.map(\.catalogItem.handle).sorted() }
+
+/// Library file URL for the row imported from the catalog item with `handle`.
+private func libraryFile(_ set: EligibleSet, _ lib: Library, handle: String) throws -> URL {
+    let item = try #require(set.items.first { $0.catalogItem.handle == handle })
+    return lib.root.appendingPathComponent(item.record.relativePath)
+}
+
+/// Flips one byte in the middle of the file, keeping its size.
+private func corrupt(_ url: URL) throws {
+    var data = try Data(contentsOf: url)
+    let i = data.count / 2
+    data[i] ^= 0xFF
+    try data.write(to: url)
+}
+
+private func deletedEntries(_ lib: Library) throws -> [(key: String, sha: String, at: Date)] {
+    try manifestEntries(lib).compactMap {
+        if case let .deleted(key, sha, at) = $0 { return (key, sha, at) } else { return nil }
+    }
+}
+
+@Suite struct DeletionTests {
+    // TC-001-19
+    @Test func eligibleOnlyImported() async throws {
+        let lib = try makeLibrary()
+        let items = try photos(5)
+        let src = source(items)
+        let r = try await importOldest(3, lib, src)
+        #expect(r.copied == 3)
+
+        let set = try await eligible(lib, src)
+        #expect(handles(set.items) == ["IMG_1.JPG", "IMG_2.JPG", "IMG_3.JPG"])
+        #expect(set.totalBytes == items.prefix(3).reduce(Int64(0)) { $0 + $1.catalog.catalogSize })
+    }
+
+    // TC-001-20
+    @Test func confirmationCopy() {
+        let size = ByteCountFormatter.string(fromByteCount: 3_200_000_000, countStyle: .file)
+        #expect(size.contains("3.2"))
+        let c = DeletionConfirmation(count: 3, bytes: 3_200_000_000)
+        #expect(c.title == "Free Up Space")
+        #expect(c.message == "Delete 3 items (\(size)) from this iPhone? If iCloud Photos is on, they will also be deleted from iCloud and your other devices. They stay in Recently Deleted on the iPhone for 30 days before the space is freed.")
+    }
+
+    // TC-001-21, EC-001-1
+    @Test func reverifyBeforeDelete() async throws {
+        let lib = try makeLibrary()
+        let src = source(try photos(3))
+        try await importAll(lib, src)
+        let set = try await eligible(lib, src)
+        #expect(set.items.count == 3)
+
+        let f2 = try libraryFile(set, lib, handle: "IMG_2.JPG")
+        let sizeBefore = try Data(contentsOf: f2).count
+        try corrupt(f2)
+        #expect(try Data(contentsOf: f2).count == sizeBefore)
+        try FileManager.default.removeItem(at: try libraryFile(set, lib, handle: "IMG_3.JPG"))
+
+        let result = await runDelete(set, lib, src)
+        #expect(await src.deletedHandles == ["IMG_1.JPG"])
+        #expect(result.deleted.count == 1)
+        #expect(handles(result.mismatched) == ["IMG_2.JPG"])
+        #expect(handles(result.missing) == ["IMG_3.JPG"])
+    }
+
+    // TC-001-22
+    @Test func livePairAtomic() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 5)
+        let src = source([
+            fake("IMG_5.HEIC", created, try jpegData(seed: 5), pair: "p5"),
+            fake("IMG_5.MOV", created, Data("MOV fake movie bytes for pair p5".utf8), pair: "p5"),
+            fake("IMG_6.JPG", localDate(2024, 3, 6), try jpegData(seed: 6)),
+        ])
+        try await importAll(lib, src)
+        let set = try await eligible(lib, src)
+        #expect(set.items.count == 3)
+
+        try corrupt(try libraryFile(set, lib, handle: "IMG_5.MOV"))
+        let result = await runDelete(set, lib, src)
+
+        #expect(await src.deletedHandles == ["IMG_6.JPG"])
+        #expect(handles(result.deleted) == ["IMG_6.JPG"])
+        #expect(handles(result.mismatched).contains("IMG_5.MOV"))
+        let heicMismatched = handles(result.mismatched).contains("IMG_5.HEIC")
+        let heicFailedForPair = result.failed.contains {
+            $0.0.catalogItem.handle == "IMG_5.HEIC" && $0.1.localizedCaseInsensitiveContains("pair")
+        }
+        #expect(heicMismatched || heicFailedForPair)
+    }
+
+    @Test func pairNotEligibleUnlessBothImported() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 5)
+        let src = source([
+            fake("IMG_5.HEIC", created, try jpegData(seed: 5), pair: "p5"),
+            fake("IMG_5.MOV", created, Data("MOV fake movie bytes for pair p5".utf8), behavior: .fail, pair: "p5"),
+            fake("IMG_6.JPG", localDate(2024, 3, 6), try jpegData(seed: 6)),
+        ])
+        try await importAll(lib, src)
+        let set = try await eligible(lib, src)
+        #expect(handles(set.items) == ["IMG_6.JPG"])
+    }
+
+    // TC-001-23
+    @Test func deletionRecorded() async throws {
+        let lib = try makeLibrary()
+        let src = source(try photos(3))
+        try await importAll(lib, src)
+        let set = try await eligible(lib, src)
+        #expect(set.items.count == 3)
+        await src.set(deleteFailures: ["IMG_2.JPG"])
+
+        let result = await runDelete(set, lib, src)
+        #expect(handles(result.deleted) == ["IMG_1.JPG", "IMG_3.JPG"])
+        #expect(result.failed.map(\.0.catalogItem.handle) == ["IMG_2.JPG"])
+
+        let rows = try indexRows(lib, deviceID: devA, set.items.map(\.catalogItem))
+        let byName = Dictionary(uniqueKeysWithValues: rows.map { ($0.originalFilename, $0) })
+        #expect(byName["IMG_1.JPG"]?.deletedFromDeviceAt == fixedNow)
+        #expect(byName["IMG_2.JPG"]?.deletedFromDeviceAt == nil)
+        #expect(byName["IMG_3.JPG"]?.deletedFromDeviceAt == fixedNow)
+
+        let entries = try deletedEntries(lib)
+        #expect(entries.count == 2)
+        let expected = set.items.filter { $0.catalogItem.handle != "IMG_2.JPG" }
+        #expect(Set(entries.map(\.key)) == Set(expected.compactMap(\.record.deviceFileKey)))
+        #expect(Set(entries.map(\.sha)) == Set(expected.map(\.record.sha256)))
+        #expect(entries.allSatisfy { $0.at == fixedNow })
+    }
+
+    // EC-001-6
+    @Test func iCloudItemNeverEligible() async throws {
+        let lib = try makeLibrary()
+        let src = source([
+            fake("IMG_1.JPG", localDate(2024, 3, 1), try jpegData(seed: 1), behavior: .fail),
+            fake("IMG_2.JPG", localDate(2024, 3, 2), try jpegData(seed: 2)),
+        ])
+        let r = try await importAll(lib, src)
+        #expect(r.notOnDevice.map(\.handle) == ["IMG_1.JPG"])
+        let set = try await eligible(lib, src)
+        #expect(handles(set.items) == ["IMG_2.JPG"])
+    }
+
+    @Test func alreadyDeletedNotEligibleAgain() async throws {
+        let lib = try makeLibrary()
+        let items = try photos(3)
+        let src = source(items)
+        try await importAll(lib, src)
+        let result = await runDelete(try await eligible(lib, src), lib, src)
+        #expect(result.deleted.count == 3)
+
+        // The device still lists the same items (e.g. a stale catalog).
+        await src.setItems(items)
+        let again = try await eligible(lib, src)
+        #expect(again.items.isEmpty)
+        #expect(again.totalBytes == 0)
+    }
+
+    @Test func itemsGoneFromDeviceAreSkipped() async throws {
+        let lib = try makeLibrary()
+        let items = try photos(3)
+        let src = source(items)
+        try await importAll(lib, src)
+        let set = try await eligible(lib, src)
+        #expect(set.items.count == 3)
+
+        await src.setItems(Array(items.dropFirst()))
+        let result = await runDelete(set, lib, src)
+        #expect(handles(result.deleted) == ["IMG_2.JPG", "IMG_3.JPG"])
+        #expect(result.failed.isEmpty)
+        #expect(result.missing.isEmpty)
+        #expect(result.mismatched.isEmpty)
+        #expect(await src.deletedHandles.sorted() == ["IMG_2.JPG", "IMG_3.JPG"])
+    }
+
+    // Review Focus 5
+    @Test func deleteUsesFreshCatalogHandles() async throws {
+        let lib = try makeLibrary()
+        let items = try photos(3)
+        let src = source(items)
+        try await importAll(lib, src)
+        let set = try await eligible(lib, src)
+        #expect(set.items.count == 3)
+
+        // Reconnect: same names, sizes, dates (same device_file_key) but new handles.
+        let renewed = items.map { item -> FakeItem in
+            let c = item.catalog
+            return FakeItem(
+                catalog: CatalogItem(
+                    handle: "new-\(c.handle)", fileName: c.fileName, catalogSize: c.catalogSize,
+                    creationDate: c.creationDate, uti: c.uti, livePairKey: c.livePairKey),
+                bytes: item.bytes)
+        }
+        await src.setItems(renewed)
+
+        let result = await runDelete(set, lib, src)
+        #expect(result.deleted.count == 3)
+        #expect(result.failed.isEmpty)
+        #expect(await src.deletedHandles.sorted() == ["new-IMG_1.JPG", "new-IMG_2.JPG", "new-IMG_3.JPG"])
+    }
+
+    @Test func emptySetDeletesNothing() async throws {
+        let lib = try makeLibrary()
+        let src = source(try photos(2))
+        let set = try await eligible(lib, src)
+        #expect(set.items.isEmpty)
+        #expect(set.totalBytes == 0)
+
+        let result = await runDelete(set, lib, src)
+        #expect(result.deleted.isEmpty)
+        #expect(result.mismatched.isEmpty)
+        #expect(result.missing.isEmpty)
+        #expect(result.failed.isEmpty)
+        #expect(await src.deletedHandles.isEmpty)
+        #expect(try deletedEntries(lib).isEmpty)
+    }
+}
