@@ -17,6 +17,13 @@ public struct LibraryItem: Identifiable, Sendable, Hashable {
     public let pairedVideo: ItemRecord?
     public let fileURL: URL
 
+    public init(id: Int64, record: ItemRecord, pairedVideo: ItemRecord?, fileURL: URL) {
+        self.id = id
+        self.record = record
+        self.pairedVideo = pairedVideo
+        self.fileURL = fileURL
+    }
+
     public static func == (a: LibraryItem, b: LibraryItem) -> Bool {
         a.id == b.id && a.record == b.record && a.pairedVideo == b.pairedVideo && a.fileURL == b.fileURL
     }
