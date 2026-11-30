@@ -46,7 +46,7 @@ public actor ImportExecutor {
     }
 
     public func run(
-        _ plan: ImportPlan, progress: @escaping @Sendable (ImportProgress) -> Void
+        _ plan: ImportPlan, progress: @escaping @Sendable (ImportProgress) -> Void = { _ in }
     ) async -> ImportSessionResult {
         let startedAt = now()
         var session = SessionRecord(
