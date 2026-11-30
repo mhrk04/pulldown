@@ -24,9 +24,14 @@ let package = Package(
             dependencies: ["PulldownCore"],
             path: "Sources/PulldownDevice"
         ),
+        .target(
+            name: "PulldownAppCore",
+            dependencies: ["PulldownCore", "PulldownDevice"],
+            path: "Sources/PulldownAppCore"
+        ),
         .executableTarget(
             name: "Pulldown",
-            dependencies: ["PulldownCore", "PulldownDevice"],
+            dependencies: ["PulldownAppCore", "PulldownCore", "PulldownDevice"],
             path: "Sources/PulldownApp"
         ),
         .testTarget(
@@ -39,6 +44,12 @@ let package = Package(
             name: "PulldownDeviceTests",
             dependencies: ["PulldownDevice", "PulldownCore"],
             path: "Tests/PulldownDeviceTests",
+            swiftSettings: testingPluginFlags
+        ),
+        .testTarget(
+            name: "PulldownAppCoreTests",
+            dependencies: ["PulldownAppCore", "PulldownCore", "PulldownDevice"],
+            path: "Tests/PulldownAppCoreTests",
             swiftSettings: testingPluginFlags
         ),
     ],
