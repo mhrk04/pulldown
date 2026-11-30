@@ -103,8 +103,11 @@ public final class SQLiteDB: @unchecked Sendable {
         }
     }
 
+    /// Runs `body` in a transaction. Nested calls join the outer transaction, so an error
+    /// anywhere rolls back the whole outer unit.
     public func transaction<T>(_ body: () throws -> T) throws -> T {
         try sync {
+            if sqlite3_get_autocommit(db) == 0 { return try body() }
             try execute("BEGIN IMMEDIATE")
             do {
                 let result = try body()
