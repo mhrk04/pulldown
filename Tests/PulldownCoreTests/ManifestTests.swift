@@ -121,6 +121,20 @@ private func manifestDeleted() -> ManifestEntry {
         #expect(result.skippedLines == 1)
     }
 
+    @Test func appendAfterTruncatedLineStartsNewLine() throws {
+        let url = try makeManifestURL()
+        let manifest = try Manifest(url: url)
+        try manifest.append(manifestSession())
+        try manifest.append(manifestImported())
+        try manifest.append(manifestDeleted())
+        let data = try Data(contentsOf: url)
+        try data.prefix(data.count - 10).write(to: url)
+        try Manifest(url: url).append(manifestImported(name: "IMG_2.HEIC"))
+        let result = try Manifest.read(url: url)
+        #expect(result.entries == [manifestSession(), manifestImported(), manifestImported(name: "IMG_2.HEIC")])
+        #expect(result.skippedLines == 1)
+    }
+
     @Test func readMissingFileIsEmpty() throws {
         let url = try makeManifestURL()
         let result = try Manifest.read(url: url)
