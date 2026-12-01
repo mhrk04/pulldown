@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 /// A fake iPhone for the hidden `--fake-device <n>` flag. Generates `count` small JPEGs on the
 /// fly, each a different colour, with EXIF dates spread over the last two years (oldest first).
 /// After `disconnectAfter` successful downloads it behaves like an unplugged phone.
+/// `delayMillis` slows each download, so a running import can be observed.
 public actor DemoPhotoSource: PhotoSource {
     public nonisolated let deviceID: String
     public nonisolated let deviceName: String
@@ -18,6 +19,7 @@ public actor DemoPhotoSource: PhotoSource {
 
     private let count: Int
     private let disconnectAfter: Int?
+    private let delayMillis: Int
     private let anchor: Date
     private var entries: [Entry]?
     private var deleted: Set<String> = []
@@ -25,11 +27,12 @@ public actor DemoPhotoSource: PhotoSource {
     private var connected = true
 
     public init(
-        count: Int, disconnectAfter: Int? = nil,
+        count: Int, disconnectAfter: Int? = nil, delayMillis: Int = 0,
         deviceID: String = "demo-device", name: String = "Demo iPhone", now: Date = Date()
     ) {
         self.count = max(count, 0)
         self.disconnectAfter = disconnectAfter
+        self.delayMillis = max(delayMillis, 0)
         self.deviceID = deviceID
         self.deviceName = name
         self.anchor = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
@@ -49,6 +52,7 @@ public actor DemoPhotoSource: PhotoSource {
         guard !deleted.contains(item.handle),
               let entry = try allEntries().first(where: { $0.item.handle == item.handle })
         else { throw SourceError.other("unknown handle \(item.handle)") }
+        if delayMillis > 0 { try? await Task.sleep(for: .milliseconds(delayMillis)) }
         let target = directory.appendingPathComponent(item.fileName)
         try entry.bytes.write(to: target)
         downloads += 1

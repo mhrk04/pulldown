@@ -17,7 +17,7 @@ public enum ImportUIState: Sendable {
     case finished(ImportSessionResult)
     case failed(String)
 
-    var isRunning: Bool {
+    public var isRunning: Bool {
         if case .running = self { return true }
         return false
     }
@@ -302,7 +302,7 @@ public final class AppModel {
     // MARK: Demo seeding
 
     /// Fixed so the generated capture dates (and so the device file keys) match across runs.
-    static let demoAnchor = Date(timeIntervalSince1970: 1_767_225_600)  // 2026-01-01 UTC
+    public static let demoAnchor = Date(timeIntervalSince1970: 1_767_225_600)  // 2026-01-01 UTC
 
     /// Imports `count` generated photos from a `DemoPhotoSource` through the normal planner and
     /// executor, without device UI. Running it again imports only what is missing.

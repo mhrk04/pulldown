@@ -72,3 +72,28 @@ import Testing
         #expect(GridNavigator.move(.down, from: nil, in: [[], []], columns: 3) == nil)
     }
 }
+
+@MainActor
+@Suite struct DemoPhotoSourceTests {
+    @Test func delayMillisSlowsEachDownload() async throws {
+        let source = DemoPhotoSource(count: 1, delayMillis: 200, now: AppModel.demoAnchor)
+        let item = try #require(try await source.catalog().first)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("demo-delay-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = ContinuousClock()
+        let start = clock.now
+        let url = try await source.download(item, into: dir)
+        #expect(clock.now - start >= .milliseconds(200))
+        #expect(try Data(contentsOf: url).count == Int(item.catalogSize))
+    }
+
+    @Test func fixedAnchorGivesSameCatalogAcrossInstances() async throws {
+        // A relaunch with `--fake-device` must see the same device file keys to resume.
+        let a = try await DemoPhotoSource(count: 5, now: AppModel.demoAnchor).catalog()
+        let b = try await DemoPhotoSource(count: 5, now: AppModel.demoAnchor).catalog()
+        #expect(a.map { deviceFileKey(deviceID: "demo-device", item: $0) }
+            == b.map { deviceFileKey(deviceID: "demo-device", item: $0) })
+    }
+}

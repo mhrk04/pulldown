@@ -15,7 +15,24 @@ struct RootView: View {
             ContentArea(model: model, ui: ui)
         }
         .navigationTitle("Pulldown")
-        .toolbar { ToolbarItems(model: model) }
+        .toolbar { ToolbarItems(model: model, ui: ui) }
+        .sheet(isPresented: $ui.importSheetShown, onDismiss: { ui.closeImport(model) }) {
+            ImportFlowSheet(model: model, ui: ui)
+        }
+        .confirmationDialog(
+            "Free Up Space", isPresented: freeUpDialogShown, titleVisibility: .visible,
+            presenting: ui.pendingFreeUp
+        ) { pending in
+            Button("Delete from iPhone", role: .destructive) {
+                Task { await ui.confirmFreeUp(pending, model: model) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { pending in
+            Text(pending.confirmation.message)
+        }
+        .sheet(isPresented: freeUpSheetShown) {
+            FreeUpResultSheet(ui: ui)
+        }
         .searchable(text: $model.searchText, placement: .toolbar)
         .alert("Pulldown", isPresented: errorShown, presenting: ui.errorMessage) { _ in
             Button("OK") {}
@@ -44,6 +61,12 @@ struct RootView: View {
         Binding(get: { ui.errorMessage != nil }, set: { if !$0 { ui.errorMessage = nil } })
     }
 
+    private var freeUpDialogShown: Binding<Bool> {
+        Binding(get: { ui.pendingFreeUp != nil }, set: { if !$0 { ui.pendingFreeUp = nil } })
+    }
+    private var freeUpSheetShown: Binding<Bool> {
+        Binding(get: { ui.freeUpSheetShown }, set: { if !$0, !ui.isDeleting { ui.closeFreeUpResult() } })
+    }
     private var reportShown: Binding<Bool> {
         Binding(get: { ui.rebuildReport != nil }, set: { if !$0 { ui.rebuildReport = nil } })
     }
@@ -73,7 +96,10 @@ private struct ContentArea: View {
         case .unavailable(let volumeName):
             LibraryUnavailableView(volumeName: volumeName)
         case .ready:
-            readyContent
+            VStack(spacing: 0) {
+                LibraryBanners(model: model, ui: ui)
+                readyContent.frame(maxHeight: .infinity)
+            }
         }
     }
 

@@ -5,6 +5,7 @@ import PulldownDevice
 /// Device chip, Import and Free Up Space. Search is added by `.searchable` on the root view.
 struct ToolbarItems: ToolbarContent {
     let model: AppModel
+    let ui: UIState
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .status) {
@@ -19,8 +20,7 @@ struct ToolbarItems: ToolbarContent {
         }
         ToolbarItem(placement: .primaryAction) {
             Button {
-                // TODO(Task 6.4): present the import sheet instead of only preparing the plan.
-                Task { await model.preparePlan() }
+                ui.openImport(model)
             } label: {
                 Label("Import", systemImage: "square.and.arrow.down")
             }
@@ -31,10 +31,11 @@ struct ToolbarItems: ToolbarContent {
         if let eligible = model.eligible, !eligible.items.isEmpty {
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    // TODO(Task 6.4): show the Free Up Space confirmation dialog.
+                    ui.requestFreeUp(model)
                 } label: {
                     Label("Free Up Space", systemImage: "trash")
                 }
+                .disabled(model.importState.isRunning || ui.isDeleting)
                 .help("Delete items from the iPhone that are safely in your library")
             }
         }
