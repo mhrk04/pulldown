@@ -81,12 +81,7 @@ private struct ContentArea: View {
     private var readyContent: some View {
         let search = model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !model.sections.isEmpty {
-            // Placeholder until the grid lands in Task 6.3.
-            List(model.sections) { section in
-                LabeledContent(section.title) {
-                    Text("\(section.items.count) items").monospacedDigit()
-                }
-            }
+            GridView(model: model, ui: ui)
         } else if !search.isEmpty {
             ContentUnavailableView.search(text: search)
         } else if (model.counts?.all ?? 0) == 0 {

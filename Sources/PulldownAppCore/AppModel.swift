@@ -53,6 +53,8 @@ public final class AppModel {
     public private(set) var eligible: EligibleSet?
     public private(set) var bannerText: String?
     public private(set) var summaryLines: [String] = []
+    /// The thumbnail cache of the open library, shared by every grid cell.
+    public private(set) var thumbnails: ThumbnailStore?
 
     public var canImport: Bool {
         guard libraryState == .ready, !importState.isRunning else { return false }
@@ -134,6 +136,7 @@ public final class AppModel {
     private func setLibrary(_ newLibrary: Library?, state: LibraryState) {
         library = newLibrary
         query = newLibrary.map { BrowserQuery(library: $0) }
+        thumbnails = newLibrary.map { ThumbnailStore(library: $0) }
         libraryState = state
         eligible = nil
         refreshBrowser()
@@ -289,6 +292,40 @@ public final class AppModel {
         let search = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         sections = (try? query.sections(filter: filter, search: search.isEmpty ? nil : search)) ?? []
         counts = try? query.counts()
+    }
+
+    /// Formatted metadata for the detail pane, or nil when no library is open.
+    public func detail(for item: LibraryItem) -> ItemDetail? {
+        try? query?.detail(for: item)
+    }
+
+    // MARK: Demo seeding
+
+    /// Fixed so the generated capture dates (and so the device file keys) match across runs.
+    static let demoAnchor = Date(timeIntervalSince1970: 1_767_225_600)  // 2026-01-01 UTC
+
+    /// Imports `count` generated photos from a `DemoPhotoSource` through the normal planner and
+    /// executor, without device UI. Running it again imports only what is missing.
+    /// Returns the session result, or nil when nothing was imported.
+    @discardableResult
+    public func seedDemo(count: Int) async -> ImportSessionResult? {
+        guard let library, libraryState == .ready, count > 0 else { return nil }
+        let source = DemoPhotoSource(
+            count: count, deviceID: "demo-seed", name: "Demo Seed", now: Self.demoAnchor)
+        do {
+            let catalog = try await source.catalog()
+            let known = try library.index.knownDeviceFileKeys(deviceID: source.deviceID)
+            let free = try volumeSpace.availableBytes(at: library.root)
+            let plan = try ImportPlanner().plan(
+                catalog: catalog, deviceID: source.deviceID, deviceName: source.deviceName,
+                scope: .everything, knownKeys: known, freeBytes: free, libraryPath: library.root.path)
+            guard !plan.selected.isEmpty, plan.spaceCheck == .ok else { return nil }
+            let result = await ImportExecutor(library: library, source: source).run(plan)
+            refreshBrowser()
+            return result
+        } catch {
+            return nil
+        }
     }
 
     private func scheduleSearch() {
