@@ -189,4 +189,17 @@ private func sameSession(_ fetched: SessionRecord, _ expected: SessionRecord) ->
         let fts = try store.db.query("SELECT count(*) AS n FROM items_fts")
         #expect(fts.first?["n"] == .int(0))
     }
+    @Test func skippedItemsRoundTrip() throws {
+        let store = try makeStore()
+        let t = Date(timeIntervalSince1970: 1_700_000_000)
+        try store.recordSkipped(deviceID: "d1", key: "d1|a", reason: "notOnDevice", at: t)
+        try store.recordSkipped(deviceID: "d1", key: "d1|a", reason: "notOnDevice", at: t.addingTimeInterval(5))
+        try store.recordSkipped(deviceID: "d1", key: "d1|b", reason: "notOnDevice", at: t)
+        try store.recordSkipped(deviceID: "d2", key: "d2|c", reason: "notOnDevice", at: t)
+        #expect(try store.skippedKeys(deviceID: "d1") == ["d1|a", "d1|b"])
+        try store.clearSkipped(keys: ["d1|a", "d2|c"])
+        #expect(try store.skippedKeys(deviceID: "d1") == ["d1|b"])
+        #expect(try store.skippedKeys(deviceID: "d2").isEmpty)
+    }
 }
+

@@ -99,7 +99,8 @@ private func plan(_ source: any PhotoSource, library: Library, scope: ImportScop
     return try ImportPlanner().plan(
         catalog: catalog, deviceID: source.deviceID, deviceName: source.deviceName, scope: scope,
         knownKeys: try library.index.knownDeviceFileKeys(deviceID: source.deviceID),
-        freeBytes: hugeFreeBytes, libraryPath: library.root.path)
+        freeBytes: hugeFreeBytes, libraryPath: library.root.path,
+        skippedKeys: try library.index.skippedKeys(deviceID: source.deviceID))
 }
 
 /// A fresh library in a fresh temp directory.

@@ -105,3 +105,23 @@ private func item(_ name: String, _ date: Date, key: String? = nil, uti: String 
     #expect(ICCMapping.deviceID(persistentID: nil, serial: nil, name: "N") == "N")
     #expect(ICCMapping.deviceID(persistentID: "", serial: "", name: "N") == "N")
 }
+// MARK: - safeDownloadURL (SEC-2)
+@Test func safeDownloadURLRejectsEscapes() {
+    let dir = URL(fileURLWithPath: "/tmp/pulldown-incoming/abc", isDirectory: true)
+    #expect(ICCMapping.safeDownloadURL(dir: dir, returnedName: "../x", fallback: "IMG_1.HEIC") == nil)
+    #expect(ICCMapping.safeDownloadURL(dir: dir, returnedName: "a/b", fallback: "IMG_1.HEIC") == nil)
+    #expect(ICCMapping.safeDownloadURL(dir: dir, returnedName: "..", fallback: "IMG_1.HEIC") == nil)
+    #expect(ICCMapping.safeDownloadURL(dir: dir, returnedName: nil, fallback: "../y") == nil)
+}
+@Test func safeDownloadURLAcceptsNormalNames() {
+    let dir = URL(fileURLWithPath: "/tmp/pulldown-incoming/abc", isDirectory: true)
+    #expect(ICCMapping.safeDownloadURL(dir: dir, returnedName: "IMG_1.JPG", fallback: "IMG_1.HEIC")?.path
+            == "/tmp/pulldown-incoming/abc/IMG_1.JPG")
+    #expect(ICCMapping.safeDownloadURL(dir: dir, returnedName: nil, fallback: "IMG_1.HEIC")?.path
+            == "/tmp/pulldown-incoming/abc/IMG_1.HEIC")
+    #expect(ICCMapping.safeDownloadURL(dir: dir, returnedName: "", fallback: "IMG_1.HEIC")?.lastPathComponent
+            == "IMG_1.HEIC")
+    #expect(ICCMapping.safeDownloadURL(dir: dir, returnedName: FileNamer.sanitize("../x"), fallback: "f")?
+                .deletingLastPathComponent().path == dir.path)
+}
+

@@ -402,4 +402,98 @@ private func folder(_ date: Date) -> String {
         let space: any VolumeSpace = SystemVolumeSpace()
         #expect(try space.availableBytes(at: try tempDir()) > 0)
     }
+    // M8.2 (AC4, AC17): iCloud-only skips are remembered, retried last, and cleared on success.
+    @Test func skipTrackedRetriedLastAndCleared() async throws {
+        let lib = try makeLibrary()
+        let skippedItem = fake("IMG_1.JPG", localDate(2024, 3, 1), try jpegData(seed: 1), behavior: .fail)
+        let okItem = fake("IMG_2.JPG", localDate(2024, 3, 2), try jpegData(seed: 2))
+        let src = source([skippedItem, okItem])
+        let r1 = try await importAll(lib, src)
+        #expect(r1.session.skippedICloud == 1)
+        let key1 = deviceFileKey(deviceID: devA, item: skippedItem.catalog)
+        #expect(try lib.index.skippedKeys(deviceID: devA) == [key1])
+        // A newer item arrives; the skipped one is still iCloud-only.
+        let newer = fake("IMG_3.JPG", localDate(2024, 3, 3), try jpegData(seed: 3))
+        await src.setItems([skippedItem, okItem, newer])
+        let p2 = try await planAll(src, library: lib)
+        #expect(p2.newItems.map(\.fileName) == ["IMG_3.JPG"])
+        #expect(p2.notOnDevice.map(\.fileName) == ["IMG_1.JPG"])
+        #expect(p2.selected.map(\.fileName) == ["IMG_3.JPG", "IMG_1.JPG"])
+        // Now the phone has the bytes: the retry succeeds and the skip is cleared.
+        var available = skippedItem
+        available.behavior = .ok
+        await src.setItems([available, okItem, newer])
+        let recorder = ProgressRecorder()
+        let r2 = await ImportExecutor(library: lib, source: src, inspector: StubInspector())
+            .run(p2) { recorder.record($0) }
+        #expect(r2.copied == 2)
+        #expect(r2.session.status == .completed)
+        #expect(try lib.index.skippedKeys(deviceID: devA).isEmpty)
+        // Retries don't count toward the totals until attempted.
+        #expect(recorder.events.first?.totalItems == 1)
+        #expect(recorder.events.last?.totalItems == 2)
+        #expect(recorder.events.last?.completedItems == 2)
+        #expect(try await planAll(src, library: lib).selected.isEmpty)
+    }
+    // M8.2 (AC9): a sha match whose file is gone from disk must not be reused.
+    @Test func dedupWithMissingFileWritesNewFile() async throws {
+        let lib = try makeLibrary()
+        let bytes = try jpegData(seed: 4)
+        let first = source([fake("IMG_1.JPG", localDate(2024, 3, 1), bytes)])
+        _ = try await importAll(lib, first)
+        let firstRow = try #require(try await allRows(lib, first).first)
+        try FileManager.default.removeItem(at: lib.root.appendingPathComponent(firstRow.relativePath))
+        let second = source([fake("IMG_2.JPG", localDate(2024, 3, 2), bytes)], device: "dev-B")
+        let r = try await importAll(lib, second)
+        #expect(r.copied == 1)
+        #expect(r.session.deduplicated == 0)
+        let row = try #require(try await allRows(lib, second).first)
+        let url = lib.root.appendingPathComponent(row.relativePath)
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        #expect(try Data(contentsOf: url) == bytes)
+    }
+    // M8.2: two distinct phone items with the same name, size and creation second.
+    @Test func duplicateKeyTwinsBothImported() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 7)
+        let a = fake("IMG_7.JPG", created, try jpegData(seed: 7), handle: "h-a", size: 5_000)
+        let b = fake("IMG_7.JPG", created, try jpegData(seed: 77), handle: "h-b", size: 5_000)
+        let other = fake("IMG_8.JPG", localDate(2024, 3, 8), try jpegData(seed: 8))
+        let src = source([a, b, other])
+        let r = try await importAll(lib, src)
+        #expect(r.session.status == .completed)
+        #expect(r.copied == 3)
+        #expect(try lib.index.itemCount() == 3)
+        // Every file in Originals is referenced by a row.
+        let rows = try lib.index.db.query("SELECT relative_path, device_file_key FROM items")
+        let paths = Set(rows.compactMap { row -> String? in
+            if case .text(let p)? = row["relative_path"] { return p } else { return nil }
+        })
+        #expect(Set(originals(lib).map { "Originals/\($0)" }) == paths)
+        #expect(paths.count == 3)
+        let key = deviceFileKey(deviceID: devA, item: a.catalog)
+        let keys = Set(rows.compactMap { row -> String? in
+            if case .text(let k)? = row["device_file_key"] { return k } else { return nil }
+        })
+        #expect(keys.contains(key))
+        #expect(keys.contains { $0.hasPrefix(key + "#") })
+        // Neither twin may be deleted from the phone; the other item may.
+        let set = try DeletionPlanner().eligible(catalog: try await src.catalog(), deviceID: devA, index: lib.index)
+        #expect(set.items.map(\.catalogItem.handle) == ["IMG_8.JPG"])
+        // The twins count as one logical key: nothing new on the next plan.
+        #expect(try await planAll(src, library: lib).newItems.isEmpty)
+    }
+    // M8.2 (AC14): leftovers in incoming/ are cleared when an import starts.
+    @Test func incomingEmptiedAtRunStart() async throws {
+        let lib = try makeLibrary()
+        let stale = lib.incomingURL.appendingPathComponent("stale-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+        try Data("junk".utf8).write(to: stale.appendingPathComponent("partial.tmp"))
+        try Data("junk".utf8).write(to: lib.incomingURL.appendingPathComponent("loose.tmp"))
+        let src = source([fake("IMG_1.JPG", localDate(2024, 3, 1), try jpegData(seed: 1))])
+        let r = try await importAll(lib, src)
+        #expect(r.copied == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: lib.incomingURL.path).isEmpty)
+    }
 }
+

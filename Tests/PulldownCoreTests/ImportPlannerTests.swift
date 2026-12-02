@@ -19,11 +19,12 @@ private func keys(_ items: [CatalogItem]) -> Set<String> {
 
 private func plan(
     _ catalog: [CatalogItem], scope: ImportScope, known: [CatalogItem] = [],
-    freeBytes: Int64 = 100_000_000_000
+    freeBytes: Int64 = 100_000_000_000, skipped: [CatalogItem] = []
 ) throws -> ImportPlan {
     try ImportPlanner().plan(
         catalog: catalog, deviceID: deviceID, deviceName: "Test iPhone", scope: scope,
-        knownKeys: keys(known), freeBytes: freeBytes, libraryPath: libraryPath)
+        knownKeys: keys(known), freeBytes: freeBytes, libraryPath: libraryPath,
+        skippedKeys: keys(skipped))
 }
 
 @Suite struct ImportPlannerTests {
@@ -120,5 +121,23 @@ private func plan(
         #expect(p.selected.isEmpty)
         #expect(p.alreadyInLibrary == 3)
         #expect(p.spaceCheck == .ok)
+    }
+    // M8.2 (AC4, AC17): items that were iCloud-only last time are not "new".
+    @Test func skippedExcludedFromOldestN() throws {
+        let all = (1...5).map { item("IMG_\($0).HEIC", day: $0) }
+        let p = try plan(all, scope: .oldest(2), known: [all[4]], skipped: [all[0], all[1], all[4]])
+        #expect(p.newItems.map(\.fileName) == ["IMG_3.HEIC", "IMG_4.HEIC"])
+        #expect(p.selected.map(\.fileName) == ["IMG_3.HEIC", "IMG_4.HEIC"])
+        // A known key counts as in the library even if it is also recorded as skipped.
+        #expect(p.notOnDevice.map(\.fileName) == ["IMG_1.HEIC", "IMG_2.HEIC"])
+        #expect(p.alreadyInLibrary == 1)
+    }
+    @Test func everythingRetriesSkippedLast() throws {
+        let all = (1...4).map { item("IMG_\($0).HEIC", day: $0) }
+        let p = try plan(all, scope: .everything, skipped: [all[0], all[2]])
+        #expect(p.newItems.map(\.fileName) == ["IMG_2.HEIC", "IMG_4.HEIC"])
+        #expect(p.selected.map(\.fileName) == ["IMG_2.HEIC", "IMG_4.HEIC", "IMG_1.HEIC", "IMG_3.HEIC"])
+        #expect(p.notOnDevice.count == 2)
+        #expect(p.alreadyInLibrary == 0)
     }
 }

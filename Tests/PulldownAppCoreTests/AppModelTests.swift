@@ -307,4 +307,20 @@ func importedHarness(items: [(name: String, bytes: Data, created: Date)]) async 
         let names = h.model.sections.flatMap(\.items).map(\.record.originalFilename)
         #expect(names.allSatisfy { $0.hasPrefix("IMG_") })
     }
+    // M8.2 (AC4, AC17): the import sheet line counts iCloud-only items separately.
+    @Test func planSummaryCountsNotOnDevice() async throws {
+        let h = Harness(source: TestPhotoSource(items: try testItems(count: 3), failNames: ["IMG_0002.JPG"]))
+        try h.chooseFreshLibrary()
+        await h.connect()
+        await h.model.preparePlan()
+        let first = try #require(plannedPlan(h.model))
+        #expect(AppModel.planSummaryText(for: first) == "3 new · 0 already in library")
+        await h.model.startImport()
+        await waitUntil { isFinished(h.model) }
+        await h.model.preparePlan()
+        let second = try #require(plannedPlan(h.model))
+        #expect(AppModel.planSummaryText(for: second) == "0 new · 2 already in library · 1 not on this iPhone")
+        #expect(second.selected.map(\.fileName) == ["IMG_0002.JPG"])
+    }
 }
+
