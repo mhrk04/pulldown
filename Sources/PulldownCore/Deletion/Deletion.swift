@@ -175,7 +175,14 @@ public struct DeletionExecutor: Sendable {
             let current = EligibleItem(catalogItem: freshItem, record: item.record)
             let pair = freshItem.livePairKey ?? item.record.livePairKey
 
-            let url = library.root.appendingPathComponent(item.record.relativePath)
+            // A stored path or hash that fails validation is never trusted (SEC-3).
+            guard LibraryPath.isValidSHA256(item.record.sha256),
+                  let url = LibraryPath.url(for: item.record.relativePath, in: library.root)
+            else {
+                result.mismatched.append(current)
+                if let pair { badPairs.insert(pair) }
+                continue
+            }
             if !fm.fileExists(atPath: url.path) {
                 result.missing.append(current)
                 if let pair { badPairs.insert(pair) }

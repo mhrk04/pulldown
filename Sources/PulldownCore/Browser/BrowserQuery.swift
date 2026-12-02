@@ -230,21 +230,24 @@ public struct BrowserQuery: Sendable {
         }
 
         for r in records {
+            // Rows whose stored path escapes Originals/ are dropped.
+            guard let fileURL = url(for: r) else { continue }
             if r.captureDate < dayStart || r.captureDate >= dayEnd {
                 flush()
                 dayStart = cal.startOfDay(for: r.captureDate)
                 dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) ?? .distantFuture
             }
             let video = r.mediaKind == .livePhotoStill ? r.livePairKey.flatMap { videos[$0] } : nil
-            current.append(LibraryItem(id: r.id ?? 0, record: r, pairedVideo: video, fileURL: url(for: r)))
+            let safeVideo = video.flatMap { url(for: $0) == nil ? nil : $0 }
+            current.append(LibraryItem(id: r.id ?? 0, record: r, pairedVideo: safeVideo, fileURL: fileURL))
         }
         flush()
         return sections
     }
 
-    private func url(for r: ItemRecord) -> URL {
-        // isDirectory avoids a filesystem check per item.
-        library.root.appendingPathComponent(r.relativePath, isDirectory: false)
+    /// nil when the stored path fails `LibraryPath` validation (SEC-3). No filesystem access.
+    private func url(for r: ItemRecord) -> URL? {
+        LibraryPath.url(for: r.relativePath, in: library.root)
     }
 
     // MARK: - Counts
@@ -375,7 +378,7 @@ public struct BrowserQuery: Sendable {
             deviceName: deviceName,
             sessionLabel: sessionLabel,
             fileURL: item.fileURL,
-            videoURL: item.pairedVideo.map(url(for:))
+            videoURL: item.pairedVideo.flatMap(url(for:))
         )
     }
 

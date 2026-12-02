@@ -71,7 +71,7 @@ public actor ThumbnailStore {
 
     /// The cached thumbnail, if it has already been generated.
     public nonisolated func cachedURL(for item: LibraryItem) -> URL? {
-        let url = finalURL(sha: item.record.sha256)
+        guard let url = finalURL(sha: item.record.sha256) else { return nil }
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
@@ -80,6 +80,7 @@ public actor ThumbnailStore {
     public func thumbnail(for item: LibraryItem) async throws -> URL {
         if let cached = cachedURL(for: item) { return cached }
         let sha = item.record.sha256
+        guard LibraryPath.isValidSHA256(sha) else { throw MediaError.undecodable }
         if let task = inFlight[sha] { return try await task.value }
 
         let source = item.fileURL
@@ -90,7 +91,7 @@ public actor ThumbnailStore {
 
     private func produce(sha: String, from source: URL) async throws -> URL {
         defer { inFlight[sha] = nil }
-        let final = finalURL(sha: sha)
+        guard let final = finalURL(sha: sha) else { throw MediaError.undecodable }
         let dir = final.deletingLastPathComponent()
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -114,8 +115,10 @@ public actor ThumbnailStore {
         }
     }
 
-    private nonisolated func finalURL(sha: String) -> URL {
-        thumbsURL
+    /// nil for anything but a 64-character lowercase hex sha256, so it can't escape `thumbs/`.
+    private nonisolated func finalURL(sha: String) -> URL? {
+        guard LibraryPath.isValidSHA256(sha) else { return nil }
+        return thumbsURL
             .appendingPathComponent(String(sha.prefix(2)), isDirectory: true)
             .appendingPathComponent("\(sha).jpg", isDirectory: false)
     }
