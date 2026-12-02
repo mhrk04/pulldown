@@ -22,7 +22,11 @@ public struct ImportPlan: Sendable, Equatable {
     public let deviceName: String
     /// Catalog items not yet in the library, sorted by (creationDate, fileName).
     public let newItems: [CatalogItem]
-    /// The subset of `newItems` chosen by the scope, in import order.
+    /// Items that were not stored on the iPhone (iCloud-only) at an earlier import and are
+    /// still not in the library, sorted like `newItems`. Not counted in `newItems`.
+    public let notOnDevice: [CatalogItem]
+    /// The items chosen by the scope, in import order: new items first, then (for
+    /// `.everything`) the `notOnDevice` items as retries.
     public let selected: [CatalogItem]
     public let alreadyInLibrary: Int
     public let selectedBytes: Int64
@@ -33,11 +37,12 @@ public struct ImportPlan: Sendable, Equatable {
     public init(
         deviceID: String, deviceName: String, newItems: [CatalogItem], selected: [CatalogItem],
         alreadyInLibrary: Int, selectedBytes: Int64, destinationPath: String,
-        freeBytes: Int64, spaceCheck: SpaceCheck
+        freeBytes: Int64, spaceCheck: SpaceCheck, notOnDevice: [CatalogItem] = []
     ) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.newItems = newItems
+        self.notOnDevice = notOnDevice
         self.selected = selected
         self.alreadyInLibrary = alreadyInLibrary
         self.selectedBytes = selectedBytes
@@ -55,22 +60,28 @@ public struct ImportPlanner: Sendable {
 
     public func plan(
         catalog: [CatalogItem], deviceID: String, deviceName: String, scope: ImportScope,
-        knownKeys: Set<String>, freeBytes: Int64, libraryPath: String
+        knownKeys: Set<String>, freeBytes: Int64, libraryPath: String,
+        skippedKeys: Set<String> = []
     ) throws -> ImportPlan {
         if case .oldest(let n) = scope, n < 1 { throw PlanError.invalidCount }
 
-        let newItems = catalog
-            .filter { !knownKeys.contains(deviceFileKey(deviceID: deviceID, item: $0)) }
-            .sorted { a, b in
-                a.creationDate != b.creationDate
-                    ? a.creationDate < b.creationDate
-                    : a.fileName < b.fileName
-            }
+        let byDateThenName: (CatalogItem, CatalogItem) -> Bool = { a, b in
+            a.creationDate != b.creationDate
+                ? a.creationDate < b.creationDate
+                : a.fileName < b.fileName
+        }
+        let notKnown = catalog.filter { !knownKeys.contains(deviceFileKey(deviceID: deviceID, item: $0)) }
+        let newItems = notKnown
+            .filter { !skippedKeys.contains(deviceFileKey(deviceID: deviceID, item: $0)) }
+            .sorted(by: byDateThenName)
+        let notOnDevice = notKnown
+            .filter { skippedKeys.contains(deviceFileKey(deviceID: deviceID, item: $0)) }
+            .sorted(by: byDateThenName)
 
         let selected: [CatalogItem]
         switch scope {
         case .everything:
-            selected = newItems
+            selected = newItems + notOnDevice
         case .oldest(let n):
             selected = Self.takeOldest(n, from: newItems)
         }
@@ -81,8 +92,9 @@ public struct ImportPlanner: Sendable {
 
         return ImportPlan(
             deviceID: deviceID, deviceName: deviceName, newItems: newItems, selected: selected,
-            alreadyInLibrary: catalog.count - newItems.count, selectedBytes: selectedBytes,
-            destinationPath: libraryPath, freeBytes: freeBytes, spaceCheck: spaceCheck)
+            alreadyInLibrary: catalog.count - notKnown.count, selectedBytes: selectedBytes,
+            destinationPath: libraryPath, freeBytes: freeBytes, spaceCheck: spaceCheck,
+            notOnDevice: notOnDevice)
     }
 
     /// Takes items in order until at least `n` are taken, pulling in every new

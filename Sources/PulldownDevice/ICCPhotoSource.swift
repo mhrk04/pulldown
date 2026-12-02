@@ -42,6 +42,20 @@ public enum ICCMapping {
         return name
     }
 
+    /// The URL of a file the device saved into `dir`, or nil if the name could point outside it.
+    /// `returnedName` is what the device reported; nil or empty falls back to `fallback`.
+    /// A name must be one path component: no `/`, not `.` or `..`.
+    public static func safeDownloadURL(dir: URL, returnedName: String?, fallback: String) -> URL? {
+        let name = (returnedName?.isEmpty == false) ? returnedName! : fallback
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
+            return nil
+        }
+        let base = dir.standardizedFileURL
+        let url = base.appendingPathComponent(name, isDirectory: false).standardizedFileURL
+        guard url.deletingLastPathComponent().path == base.path else { return nil }
+        return url
+    }
+
     static let stillExtensions: Set<String> = ["heic", "heif", "jpg", "jpeg"]
     static let movieExtensions: Set<String> = ["mov"]
     static let pairWindow: TimeInterval = 2
@@ -154,9 +168,10 @@ public final class ICCPhotoSource: NSObject, PhotoSource, @unchecked Sendable {
 
     public func download(_ item: CatalogItem, into directory: URL) async throws -> URL {
         let file = try file(for: item.handle)
+        let safeName = FileNamer.sanitize(item.fileName)
         let options: [ICDownloadOption: Any] = [
             .downloadsDirectoryURL: directory,
-            .saveAsFilename: item.fileName,
+            .saveAsFilename: safeName,
             .overwrite: true,
         ]
         let saved: String? = try await withCheckedThrowingContinuation { cont in
@@ -170,8 +185,10 @@ public final class ICCPhotoSource: NSObject, PhotoSource, @unchecked Sendable {
             }
         }
         if isRemoved { throw SourceError.disconnected }
-        let name = (saved?.isEmpty == false) ? saved! : item.fileName
-        return directory.appendingPathComponent(name, isDirectory: false)
+        guard let url = ICCMapping.safeDownloadURL(dir: directory, returnedName: saved, fallback: safeName) else {
+            throw SourceError.other("The iPhone returned an unsafe file name")
+        }
+        return url
     }
 
     public func delete(_ items: [CatalogItem]) async throws -> [String: DeleteOutcome] {

@@ -69,7 +69,7 @@ struct ImportPlanView: View {
     private var form: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Import from \(plan.deviceName)").font(.headline)
-            Text("\(plan.newItems.count) new · \(plan.alreadyInLibrary) already in library")
+            Text(AppModel.planSummaryText(for: plan))
                 .monospacedDigit()
 
             LabeledContent("Destination") {

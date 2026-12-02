@@ -173,6 +173,46 @@ public final class IndexStore: @unchecked Sendable {
         return 0
     }
 
+    // MARK: - Skipped items
+
+    /// Remembers that `key` could not be imported (e.g. `notOnDevice`). Re-recording updates `last_seen`.
+    public func recordSkipped(deviceID: String, key: String, reason: String, at date: Date) throws {
+        try db.execute(
+            """
+            INSERT INTO skipped_items (device_id, device_file_key, reason, last_seen) VALUES (?, ?, ?, ?)
+            ON CONFLICT(device_id, device_file_key) DO UPDATE SET
+                reason = excluded.reason, last_seen = excluded.last_seen
+            """,
+            [.text(deviceID), .text(key), .text(reason), .double(date.timeIntervalSince1970)]
+        )
+    }
+
+    public func skippedKeys(deviceID: String) throws -> Set<String> {
+        let rows = try db.query(
+            "SELECT device_file_key FROM skipped_items WHERE device_id = ?", [.text(deviceID)])
+        return Set(rows.compactMap { row in
+            if case .text(let k)? = row["device_file_key"] { return k }
+            return nil
+        })
+    }
+
+    /// Forgets the given keys for every device.
+    public func clearSkipped(keys: Set<String>) throws {
+        let all = keys.sorted()
+        guard !all.isEmpty else { return }
+        try db.transaction {
+            var start = 0
+            while start < all.count {
+                let chunk = all[start..<min(start + Self.maxParams, all.count)]
+                let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+                try db.execute(
+                    "DELETE FROM skipped_items WHERE device_file_key IN (\(placeholders))",
+                    chunk.map { .text($0) })
+                start += chunk.count
+            }
+        }
+    }
+
     // MARK: - Maintenance
 
     public func transaction<T>(_ body: () throws -> T) throws -> T {
@@ -240,6 +280,13 @@ public final class IndexStore: @unchecked Sendable {
                 imported_at REAL NOT NULL,
                 verified_at REAL NOT NULL,
                 deleted_from_device_at REAL
+            );
+            CREATE TABLE IF NOT EXISTS skipped_items (
+                device_id TEXT NOT NULL,
+                device_file_key TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                last_seen REAL NOT NULL,
+                PRIMARY KEY (device_id, device_file_key)
             );
             CREATE UNIQUE INDEX IF NOT EXISTS items_device_file_key
                 ON items(device_file_key) WHERE device_file_key IS NOT NULL;

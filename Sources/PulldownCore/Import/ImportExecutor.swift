@@ -6,7 +6,10 @@ import os
 /// Per item: download into a private dir in `incoming/` → fsync → read-back sha256 →
 /// decode → atomic rename into Originals (or reuse an identical file) → one DB
 /// transaction (item row + session counters) → manifest append. The incoming dir is
-/// removed on every exit path.
+/// removed on every exit path, and `incoming/` is emptied when a run starts.
+///
+/// Items that turn out to be iCloud-only are recorded in the index's skipped list so the
+/// next plan reports them separately; a later successful import clears the record.
 public actor ImportExecutor {
     private let library: Library
     private let source: any PhotoSource
@@ -48,6 +51,7 @@ public actor ImportExecutor {
     public func run(
         _ plan: ImportPlan, progress: @escaping @Sendable (ImportProgress) -> Void = { _ in }
     ) async -> ImportSessionResult {
+        Self.emptyDirectory(library.incomingURL)
         let startedAt = now()
         var session = SessionRecord(
             id: UUID().uuidString, deviceID: plan.deviceID, startedAt: startedAt, finishedAt: nil,
@@ -66,8 +70,14 @@ public actor ImportExecutor {
             return finish(session, notOnDevice: notOnDevice, failed: failed)
         }
 
-        let totalItems = plan.selected.count
-        let totalBytes = plan.selected.reduce(Int64(0)) { $0 + $1.catalogSize }
+        // Retries of earlier iCloud-only items join the totals only when they are attempted.
+        let retryKeys = Set(plan.notOnDevice.map { deviceFileKey(deviceID: plan.deviceID, item: $0) })
+        let isRetry: (CatalogItem) -> Bool = {
+            retryKeys.contains(deviceFileKey(deviceID: plan.deviceID, item: $0))
+        }
+        let firstPass = plan.selected.filter { !isRetry($0) }
+        var totalItems = firstPass.count
+        var totalBytes = firstPass.reduce(Int64(0)) { $0 + $1.catalogSize }
         var completedItems = 0
         var completedBytes: Int64 = 0
         let clock = ContinuousClock()
@@ -79,6 +89,10 @@ public actor ImportExecutor {
                 status = .cancelled
                 break
             }
+            if isRetry(item) {
+                totalItems += 1
+                totalBytes += item.catalogSize
+            }
             let outcome = await importOne(item, plan: plan, session: &session)
             switch outcome {
             case .copied, .deduplicated:
@@ -87,6 +101,9 @@ public actor ImportExecutor {
                 notOnDevice.append(item)
                 session.skippedICloud += 1
                 persistCounters(session)
+                try? library.index.recordSkipped(
+                    deviceID: plan.deviceID, key: deviceFileKey(deviceID: plan.deviceID, item: item),
+                    reason: Self.notOnDeviceReason, at: now())
             case .failed(let reason):
                 failed.append((item: item, reason: reason))
                 session.failed += 1
@@ -181,9 +198,12 @@ public actor ImportExecutor {
         let captureDate = info.captureDate ?? item.creationDate
         let relativePath: String
         let isDedup: Bool
+        /// A file this item moved into Originals, removed again if recording fails.
+        var placedURL: URL?
         do {
-            if let existing = try library.index.firstItem(sha256: sha) {
-                // g. Same bytes already in the library: point at that file.
+            if let existing = try library.index.firstItem(sha256: sha),
+               fm.fileExists(atPath: library.root.appendingPathComponent(existing.relativePath).path) {
+                // g. Same bytes already in the library (and the file is still there): point at it.
                 relativePath = existing.relativePath
                 isDedup = true
             } else {
@@ -199,6 +219,7 @@ public actor ImportExecutor {
                     finalURL = url
                 case .new(let url):
                     try fm.moveItem(at: downloaded, to: url)
+                    placedURL = url
                     finalURL = url
                 }
                 relativePath = "Originals/\(folderPath)/\(finalURL.lastPathComponent)"
@@ -215,6 +236,25 @@ public actor ImportExecutor {
         case (.video, .some): kind = .livePhotoVideo
         default: kind = info.kind
         }
+        // Two catalog items can share a device file key (same name, size and second). The
+        // first keeps the key; later twins get `<key>#<handle>` so both are recorded.
+        let baseKey = deviceFileKey(deviceID: plan.deviceID, item: item)
+        let recordKey: String
+        do {
+            if try library.index.items(deviceFileKeys: [baseKey]).isEmpty {
+                recordKey = baseKey
+            } else {
+                recordKey = "\(baseKey)#\(item.handle)"
+                if try !library.index.items(deviceFileKeys: [recordKey]).isEmpty {
+                    if let placedURL { try? fm.removeItem(at: placedURL) }
+                    return .failed("Another item with the same name, size and date is already recorded")
+                }
+            }
+        } catch {
+            if let placedURL { try? fm.removeItem(at: placedURL) }
+            return .stop
+        }
+
         let stamp = now()
         let record = ItemRecord(
             id: nil, relativePath: relativePath, originalFilename: item.fileName, sizeBytes: size,
@@ -223,7 +263,7 @@ public actor ImportExecutor {
             cameraMake: info.cameraMake, cameraModel: info.cameraModel,
             latitude: info.latitude, longitude: info.longitude, livePairKey: item.livePairKey,
             sourceDeviceID: plan.deviceID, sourceDeviceName: plan.deviceName,
-            deviceFileKey: deviceFileKey(deviceID: plan.deviceID, item: item),
+            deviceFileKey: recordKey,
             importSessionID: session.id, importedAt: stamp, verifiedAt: stamp,
             deletedFromDeviceAt: nil)
 
@@ -236,12 +276,19 @@ public actor ImportExecutor {
         }
         if converted { updated.convertedByDevice = true }
 
+        var saved = record
         do {
-            var saved = record
             try library.index.transaction {
                 saved.id = try library.index.insertItem(record)
                 try library.index.updateSession(updated)
+                try library.index.clearSkipped(keys: [baseKey])
             }
+        } catch {
+            // Nothing references the placed file: don't leave it orphaned in Originals.
+            if let placedURL { try? fm.removeItem(at: placedURL) }
+            return .stop
+        }
+        do {
             try library.manifest.append(.imported(saved))
         } catch {
             return .stop
@@ -251,6 +298,15 @@ public actor ImportExecutor {
     }
 
     // MARK: - Helpers
+
+    static let notOnDeviceReason = "notOnDevice"
+
+    /// Removes everything inside `dir` (leftovers of an earlier run), keeping `dir` itself.
+    private static func emptyDirectory(_ dir: URL) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+        for entry in entries { try? fm.removeItem(at: entry) }
+    }
 
     /// Best-effort write of the running counters; the final write happens in `finish`.
     private func persistCounters(_ session: SessionRecord) {

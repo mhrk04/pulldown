@@ -168,11 +168,20 @@ public final class AppModel {
             let free = try volumeSpace.availableBytes(at: library.root)
             let plan = try ImportPlanner().plan(
                 catalog: catalog, deviceID: source.deviceID, deviceName: source.deviceName,
-                scope: scope, knownKeys: known, freeBytes: free, libraryPath: library.root.path)
+                scope: scope, knownKeys: known, freeBytes: free, libraryPath: library.root.path,
+                skippedKeys: try library.index.skippedKeys(deviceID: source.deviceID))
             importState = .planned(plan)
         } catch {
             importState = .failed("Could not prepare the import: \(error)")
         }
+    }
+
+    /// The import sheet's count line: "N new · M already in library · K not on this iPhone".
+    /// The last part is left out when no item was iCloud-only at an earlier import.
+    public nonisolated static func planSummaryText(for plan: ImportPlan) -> String {
+        var text = "\(plan.newItems.count) new · \(plan.alreadyInLibrary) already in library"
+        if !plan.notOnDevice.isEmpty { text += " · \(plan.notOnDevice.count) not on this iPhone" }
+        return text
     }
 
     /// Runs the planned import. Does nothing unless a plan with enough space is ready.
@@ -318,7 +327,8 @@ public final class AppModel {
             let free = try volumeSpace.availableBytes(at: library.root)
             let plan = try ImportPlanner().plan(
                 catalog: catalog, deviceID: source.deviceID, deviceName: source.deviceName,
-                scope: .everything, knownKeys: known, freeBytes: free, libraryPath: library.root.path)
+                scope: .everything, knownKeys: known, freeBytes: free, libraryPath: library.root.path,
+                skippedKeys: try library.index.skippedKeys(deviceID: source.deviceID))
             guard !plan.selected.isEmpty, plan.spaceCheck == .ok else { return nil }
             let result = await ImportExecutor(library: library, source: source).run(plan)
             refreshBrowser()
