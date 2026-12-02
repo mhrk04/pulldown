@@ -44,18 +44,29 @@ public struct DeletionPlanner: Sendable {
             rowByKey[key] = row
         }
 
+        // A key shared by several catalog items can't tell which one was imported (FM1).
+        let duplicateKeys = Self.duplicates(keys)
+
         var brokenPairs: Set<String> = []
-        for (item, key) in zip(catalog, keys) where rowByKey[key] == nil {
+        for (item, key) in zip(catalog, keys) where rowByKey[key] == nil || duplicateKeys.contains(key) {
             if let pair = item.livePairKey { brokenPairs.insert(pair) }
         }
 
         var items: [EligibleItem] = []
         for (item, key) in zip(catalog, keys) {
-            guard let record = rowByKey[key] else { continue }
+            guard !duplicateKeys.contains(key), let record = rowByKey[key] else { continue }
             if let pair = item.livePairKey, brokenPairs.contains(pair) { continue }
             items.append(EligibleItem(catalogItem: item, record: record))
         }
         return EligibleSet(items: items)
+    }
+
+    /// Keys that occur more than once.
+    static func duplicates(_ keys: [String]) -> Set<String> {
+        var seen: Set<String> = []
+        var dups: Set<String> = []
+        for key in keys where !seen.insert(key).inserted { dups.insert(key) }
+        return dups
     }
 }
 
@@ -117,7 +128,8 @@ public struct DeletionResult: Sendable {
 /// Re-verifies confirmed items against the library and a fresh device catalog, then deletes
 /// them from the device and records the deletion.
 public struct DeletionExecutor: Sendable {
-    static let pairFailedReason = "Live Photo pair partner failed verification"
+    static let pairFailedReason = "Live Photo pair partner failed verification or is no longer on the iPhone"
+    static let duplicateReason = "Duplicate item on iPhone; not deleted for safety"
 
     public init() {}
 
@@ -136,10 +148,11 @@ public struct DeletionExecutor: Sendable {
             result.failed = confirmed.map { ($0, "Could not read the iPhone's library: \(error)") }
             return result
         }
+        let freshKeys = fresh.map { deviceFileKey(deviceID: source.deviceID, item: $0) }
+        let duplicateKeys = DeletionPlanner.duplicates(freshKeys)
         var freshByKey: [String: CatalogItem] = [:]
-        for item in fresh {
-            let key = deviceFileKey(deviceID: source.deviceID, item: item)
-            if freshByKey[key] == nil { freshByKey[key] = item }
+        for (item, key) in zip(fresh, freshKeys) where freshByKey[key] == nil {
+            freshByKey[key] = item
         }
 
         // 2–3. Keep items still on the device, then re-hash their library files.
@@ -149,7 +162,16 @@ public struct DeletionExecutor: Sendable {
         for item in confirmed {
             let key = item.record.deviceFileKey
                 ?? deviceFileKey(deviceID: source.deviceID, item: item.catalogItem)
-            guard let freshItem = freshByKey[key] else { continue }
+            guard let freshItem = freshByKey[key] else {
+                // Gone from the device: nothing to delete, but its Live partner must stay.
+                if let pair = item.catalogItem.livePairKey ?? item.record.livePairKey { badPairs.insert(pair) }
+                continue
+            }
+            if duplicateKeys.contains(key) {
+                result.failed.append((item, Self.duplicateReason))
+                if let pair = freshItem.livePairKey ?? item.record.livePairKey { badPairs.insert(pair) }
+                continue
+            }
             let current = EligibleItem(catalogItem: freshItem, record: item.record)
             let pair = freshItem.livePairKey ?? item.record.livePairKey
 

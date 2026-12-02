@@ -347,6 +347,10 @@ extension PulldownApp {
             ui.openDetail(first, model: model)
         }
         if let step = options.autoFlow {
+            guard AutoFlowGuard.allows(step: step, fakeDevice: options.fakeDeviceCount != nil) else {
+                verifyLog("auto-flow: error: \(step) deletes from the iPhone and requires --fake-device; refusing")
+                return
+            }
             await AutoFlow.run(step, model: model, ui: ui, snapshotPath: options.snapshotPath)
         }
         if let path = options.snapshotPath {
