@@ -259,6 +259,65 @@ private func deletedEntries(_ lib: Library) throws -> [(key: String, sha: String
         #expect(await src.deletedHandles.sorted() == ["new-IMG_1.JPG", "new-IMG_2.JPG", "new-IMG_3.JPG"])
     }
 
+    // FM1 / SEC-4: two items with the same name, size and creation second share a key.
+    @Test func duplicateKeyNeverEligible() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 7)
+        let bytes = try jpegData(seed: 7)
+        let first = fake("IMG_7.JPG", created, bytes, handle: "h-a")
+        let twin = fake("IMG_7.JPG", created, bytes, handle: "h-b")
+        let other = fake("IMG_8.JPG", localDate(2024, 3, 8), try jpegData(seed: 8))
+        let src = source([first, other])
+        try await importAll(lib, src)
+
+        await src.setItems([first, twin, other])
+        let set = try await eligible(lib, src)
+        #expect(handles(set.items) == ["IMG_8.JPG"])
+    }
+
+    @Test func freshCatalogTwinBlocksDelete() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 7)
+        let bytes = try jpegData(seed: 7)
+        let first = fake("IMG_7.JPG", created, bytes, handle: "h-a")
+        let twin = fake("IMG_7.JPG", created, bytes, handle: "h-b")
+        let other = fake("IMG_8.JPG", localDate(2024, 3, 8), try jpegData(seed: 8))
+        let src = source([first, other])
+        try await importAll(lib, src)
+        let set = try await eligible(lib, src)
+        #expect(handles(set.items) == ["IMG_8.JPG", "h-a"])
+
+        // A twin with the same key appears between plan and run.
+        await src.setItems([first, twin, other])
+        let result = await runDelete(set, lib, src)
+        #expect(await src.deletedHandles == ["IMG_8.JPG"])
+        #expect(handles(result.deleted) == ["IMG_8.JPG"])
+        let dup = result.failed.filter { $0.1 == "Duplicate item on iPhone; not deleted for safety" }
+        #expect(dup.count == 1)
+        #expect(dup.first?.0.catalogItem.fileName == "IMG_7.JPG")
+    }
+
+    @Test func halfPresentLivePairNotDeleted() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 5)
+        let heic = fake("IMG_5.HEIC", created, try jpegData(seed: 5), pair: "p5")
+        let mov = fake("IMG_5.MOV", created, Data("MOV fake movie bytes for pair p5".utf8), pair: "p5")
+        let other = fake("IMG_6.JPG", localDate(2024, 3, 6), try jpegData(seed: 6))
+        let src = source([heic, mov, other])
+        try await importAll(lib, src)
+        let set = try await eligible(lib, src)
+        #expect(set.items.count == 3)
+
+        // The movie half vanishes from the device before the run.
+        await src.setItems([heic, other])
+        let result = await runDelete(set, lib, src)
+        #expect(await src.deletedHandles == ["IMG_6.JPG"])
+        #expect(handles(result.deleted) == ["IMG_6.JPG"])
+        #expect(result.failed.contains {
+            $0.0.catalogItem.handle == "IMG_5.HEIC" && $0.1.localizedCaseInsensitiveContains("pair")
+        })
+    }
+
     @Test func emptySetDeletesNothing() async throws {
         let lib = try makeLibrary()
         let src = source(try photos(2))
