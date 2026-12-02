@@ -62,6 +62,8 @@ Running Import on an iPhone with nothing new copies nothing.
 
 If "Optimize iPhone Storage" is on, some photos live only in iCloud, not on the iPhone. Pulldown does not download from iCloud. It skips these items and lists them in the import summary under **Show files**, marked "iCloud only". They are never offered for deletion.
 
+Pulldown remembers these items. The next import's count line shows them separately as "K not on this iPhone"; they are not counted as new. **Oldest N** skips them. **Everything** retries them after all new items, and they are left out of the size estimate and space check. Once a retry succeeds, the item leaves the list. The list is kept only in the library index, so **Rebuild Index** does not restore it: after a rebuild, these items show up as new again.
+
 Tip: on the iPhone, go to **Settings > Apps > Photos > Transfer to Mac or PC** and choose **Keep Originals**. Otherwise the iPhone may convert photos and videos (for example HEIC to JPEG) while sending them. Pulldown imports either way, and shows a reminder when it notices converted files.
 
 ## Free Up Space
@@ -185,7 +187,7 @@ These are for verification and demos. Pass them to the binary, for example `buil
 - `--fake-delay-ms <ms>`: each simulated download takes this long (default 0, or 400 with `--auto-flow progress`).
 - `--library-defaults-suite <name>`: store the library location in a separate `UserDefaults` suite.
 - `--library <parent path>`: create or open `<parent path>/Pulldown Library` at launch, without the folder picker.
-- `--seed-demo <n>`: import n generated photos once the library is ready (repeat runs add nothing).
+- `--seed-demo <n>`: import n generated photos once the library is ready (repeat runs add nothing). Requires `--fake-device`.
 - `--open-first-item`: open the detail view for the newest item after launch.
 - `--appearance dark|light`: force dark or light mode.
 - `--snapshot <png path>`: save the main window (or its open sheet) as a PNG after a delay.
