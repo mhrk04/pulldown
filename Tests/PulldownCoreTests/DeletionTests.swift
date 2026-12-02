@@ -354,4 +354,81 @@ private func deletedEntries(_ lib: Library) throws -> [(key: String, sha: String
         #expect(await src.deletedHandles.isEmpty)
         #expect(try deletedEntries(lib).isEmpty)
     }
+
+    // M8.5: twins A, B; only one is imported (Oldest 1); the user deletes it on the phone.
+    // The other twin was never imported: it must not be deletable and must be offered again.
+    @Test func remainingTwinNeverImportedStaysSafe() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 7)
+        let bytes = try jpegData(seed: 7)
+        let a = fake("IMG_7.JPG", created, bytes, handle: "h-a")
+        let b = fake("IMG_7.JPG", created, bytes, handle: "h-b")
+        let src = source([a, b])
+        let plan = try await planOldest(1, src, library: lib)
+        #expect(plan.selected.count == 1)
+        let importedHandle = try #require(plan.selected.first?.handle)
+        let r = await ImportExecutor(library: lib, source: src, inspector: StubInspector()).run(plan)
+        #expect(r.copied == 1)
+        let row = try #require(try lib.index.items(
+            deviceFileKeys: try lib.index.knownDeviceFileKeys(deviceID: devA)).first)
+
+        // The imported twin is deleted on the phone; only the other one is left.
+        let remaining = importedHandle == "h-a" ? b : a
+        await src.setItems([remaining])
+        #expect(try await eligible(lib, src).items.isEmpty)
+        let next = try await planAll(src, library: lib)
+        #expect(next.newItems.map(\.handle) == [remaining.catalog.handle])
+
+        // Even a stale set pairing the remaining twin with the imported row deletes nothing.
+        let stale = EligibleSet(items: [EligibleItem(catalogItem: remaining.catalog, record: row)])
+        _ = await runDelete(stale, lib, src)
+        #expect(await src.deletedHandles.isEmpty)
+
+        // Importing it now still leaves the key ineligible: a twin row exists for it.
+        let r2 = await ImportExecutor(library: lib, source: src, inspector: StubInspector()).run(next)
+        #expect(r2.session.status == .completed)
+        #expect(try await eligible(lib, src).items.isEmpty)
+    }
+
+    // M8.5: twin B is iCloud-only, A is imported, then A is deleted on the phone.
+    @Test func remainingTwinAfterICloudSkipStaysSafe() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 7)
+        let bytes = try jpegData(seed: 7)
+        let a = fake("IMG_7.JPG", created, bytes, handle: "h-a")
+        let b = fake("IMG_7.JPG", created, bytes, behavior: .fail, handle: "h-b")
+        let src = source([a, b])
+        let r = try await importAll(lib, src)
+        #expect(r.copied == 1)
+
+        await src.setItems([fake("IMG_7.JPG", created, bytes, handle: "h-b")])
+        #expect(try await eligible(lib, src).items.isEmpty)
+        let next = try await planAll(src, library: lib)
+        #expect(next.selected.map(\.handle) == ["h-b"])
+    }
+
+    // M8.5: a row `<key>#…` for this device makes the plain key ineligible, also at run time.
+    @Test func twinMarkerRowBlocksDelete() async throws {
+        let lib = try makeLibrary()
+        let src = source(try photos(1))
+        try await importAll(lib, src)
+        let set = try await eligible(lib, src)
+        #expect(set.items.count == 1)
+
+        var marker = try #require(set.items.first).record
+        marker.id = nil
+        marker.deviceFileKey = (marker.deviceFileKey ?? "") + "#h-other"
+        try lib.index.insertItem(marker)
+
+        #expect(try await eligible(lib, src).items.isEmpty)
+        let result = await runDelete(set, lib, src)
+        #expect(await src.deletedHandles.isEmpty)
+        #expect(result.failed.map(\.1) == ["Duplicate item on iPhone; not deleted for safety"])
+    }
+
+    // M8.5: "1 item" in the confirmation.
+    @Test func confirmationSingular() {
+        let c = DeletionConfirmation(count: 1, bytes: 1_000)
+        #expect(c.message.hasPrefix("Delete 1 item ("))
+    }
 }

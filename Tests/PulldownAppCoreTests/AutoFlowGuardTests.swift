@@ -14,4 +14,10 @@ import Testing
         #expect(AutoFlowGuard.allows(step: step, fakeDevice: false))
         #expect(AutoFlowGuard.allows(step: step, fakeDevice: true))
     }
+
+    // M8.5: `--seed-demo` writes into the library, so it needs `--fake-device` too.
+    @Test func seedDemoNeedsFakeDevice() {
+        #expect(AutoFlowGuard.allowsSeedDemo(fakeDevice: false) == false)
+        #expect(AutoFlowGuard.allowsSeedDemo(fakeDevice: true))
+    }
 }

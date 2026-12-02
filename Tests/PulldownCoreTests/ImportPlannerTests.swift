@@ -140,4 +140,57 @@ private func plan(
         #expect(p.notOnDevice.count == 2)
         #expect(p.alreadyInLibrary == 0)
     }
+
+    // M8.5: twins (same name, size and second) each get their own `<key>#<handle>` key.
+    @Test func twinKeysPerHandle() {
+        let a = CatalogItem(
+            handle: "h-a", fileName: "IMG_7.HEIC", catalogSize: 10, creationDate: Date(timeIntervalSince1970: 7),
+            uti: "public.heic", livePairKey: nil)
+        let b = CatalogItem(
+            handle: "h-b", fileName: "IMG_7.HEIC", catalogSize: 10, creationDate: Date(timeIntervalSince1970: 7),
+            uti: "public.heic", livePairKey: nil)
+        let single = item("IMG_1.HEIC", day: 1)
+        let keys = twinKeys(for: [b, single, a], deviceID: deviceID)
+        let base = deviceFileKey(deviceID: deviceID, item: a)
+        #expect(keys == [
+            "h-a": base + "#h-a", "h-b": base + "#h-b",
+            single.handle: deviceFileKey(deviceID: deviceID, item: single),
+        ])
+    }
+
+    // M8.5: a twin is known only if its own key has a row; the base key alone proves nothing.
+    @Test func twinKnownOnlyByOwnKey() throws {
+        let a = CatalogItem(
+            handle: "h-a", fileName: "IMG_7.HEIC", catalogSize: 10, creationDate: Date(timeIntervalSince1970: 7),
+            uti: "public.heic", livePairKey: nil)
+        let b = CatalogItem(
+            handle: "h-b", fileName: "IMG_7.HEIC", catalogSize: 10, creationDate: Date(timeIntervalSince1970: 7),
+            uti: "public.heic", livePairKey: nil)
+        let base = deviceFileKey(deviceID: deviceID, item: a)
+        let byBase = try ImportPlanner().plan(
+            catalog: [a, b], deviceID: deviceID, deviceName: "Test iPhone", scope: .everything,
+            knownKeys: [base], freeBytes: 100_000_000_000, libraryPath: libraryPath)
+        #expect(Set(byBase.newItems.map(\.handle)) == ["h-a", "h-b"])
+        let byOwn = try ImportPlanner().plan(
+            catalog: [a, b], deviceID: deviceID, deviceName: "Test iPhone", scope: .everything,
+            knownKeys: [base + "#h-b"], freeBytes: 100_000_000_000, libraryPath: libraryPath)
+        #expect(byOwn.newItems.map(\.handle) == ["h-a"])
+        #expect(byOwn.alreadyInLibrary == 1)
+        #expect(byOwn.recordKeys["h-a"] == base + "#h-a")
+    }
+
+    // M8.5: iCloud-only retries don't count toward the space check.
+    @Test func retriesExcludedFromSpaceCheck() throws {
+        let new = item("IMG_1.HEIC", day: 1, size: 500_000_000)
+        let retry = item("IMG_2.HEIC", day: 2, size: 4_000_000_000)
+        let p = try plan([new, retry], scope: .everything, freeBytes: 2_000_000_000, skipped: [retry])
+        #expect(p.selected.map(\.fileName) == ["IMG_1.HEIC", "IMG_2.HEIC"])
+        #expect(p.selectedBytes == 500_000_000)
+        #expect(p.retryBytes == 4_000_000_000)
+        #expect(p.retryCount == 1)
+        #expect(p.spaceCheck == .ok)
+        let oldest = try plan([new, retry], scope: .oldest(5), freeBytes: 2_000_000_000, skipped: [retry])
+        #expect(oldest.retryBytes == 0)
+        #expect(oldest.retryCount == 0)
+    }
 }

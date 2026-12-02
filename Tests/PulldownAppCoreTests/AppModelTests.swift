@@ -321,6 +321,24 @@ func importedHarness(items: [(name: String, bytes: Data, created: Date)]) async 
         let second = try #require(plannedPlan(h.model))
         #expect(AppModel.planSummaryText(for: second) == "0 new · 2 already in library · 1 not on this iPhone")
         #expect(second.selected.map(\.fileName) == ["IMG_0002.JPG"])
+        // M8.5: the size line counts retries separately.
+        #expect(AppModel.planSizeText(for: first).hasSuffix("(3 items)"))
+        #expect(AppModel.planSizeText(for: second).hasSuffix("(0 items) (+1 iCloud-only retry)"))
+    }
+
+    // M8.5: "1 item" vs "N items".
+    @Test func itemCountPlurals() {
+        #expect(itemCountText(0) == "0 items")
+        #expect(itemCountText(1) == "1 item")
+        #expect(itemCountText(2) == "2 items")
+    }
+
+    @Test func eligibleBannerSingular() async throws {
+        let (h, _) = try await importedHarness(items: try testItems(count: 1))
+        await waitUntil { h.model.eligible?.items.count == 1 }
+        let eligible = try #require(h.model.eligible)
+        let size = ByteCountFormatter.string(fromByteCount: eligible.totalBytes, countStyle: .file)
+        #expect(h.model.eligibleBannerText == "1 item (\(size)) on this iPhone is safely in your library.")
     }
 }
 

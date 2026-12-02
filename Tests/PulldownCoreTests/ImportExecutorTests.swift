@@ -475,13 +475,36 @@ private func folder(_ date: Date) -> String {
         let keys = Set(rows.compactMap { row -> String? in
             if case .text(let k)? = row["device_file_key"] { return k } else { return nil }
         })
-        #expect(keys.contains(key))
-        #expect(keys.contains { $0.hasPrefix(key + "#") })
+        // M8.5: each twin is recorded under its own `<key>#<handle>`; the plain key is unused.
+        #expect(!keys.contains(key))
+        #expect(keys.contains(key + "#h-a"))
+        #expect(keys.contains(key + "#h-b"))
         // Neither twin may be deleted from the phone; the other item may.
         let set = try DeletionPlanner().eligible(catalog: try await src.catalog(), deviceID: devA, index: lib.index)
         #expect(set.items.map(\.catalogItem.handle) == ["IMG_8.JPG"])
         // The twins count as one logical key: nothing new on the next plan.
         #expect(try await planAll(src, library: lib).newItems.isEmpty)
+    }
+    // M8.5: a sha match whose stored path fails validation is not reused.
+    @Test func dedupWithInvalidStoredPathWritesNewFile() async throws {
+        let lib = try makeLibrary()
+        let bytes = try jpegData(seed: 4)
+        let first = source([fake("IMG_1.JPG", localDate(2024, 3, 1), bytes)])
+        _ = try await importAll(lib, first)
+        var row = try #require(try await allRows(lib, first).first)
+        // A crafted row with the same sha pointing outside Originals, at a file that exists.
+        try bytes.write(to: lib.root.appendingPathComponent("outside.jpg"))
+        try lib.index.db.execute("DELETE FROM items")
+        row.id = nil
+        row.relativePath = "outside.jpg"
+        try lib.index.insertItem(row)
+
+        let second = source([fake("IMG_2.JPG", localDate(2024, 3, 2), bytes)], device: "dev-B")
+        let r = try await importAll(lib, second)
+        #expect(r.copied == 1)
+        #expect(r.session.deduplicated == 0)
+        let imported = try #require(try await allRows(lib, second).first)
+        #expect(imported.relativePath.hasPrefix("Originals/"))
     }
     // M8.2 (AC14): leftovers in incoming/ are cleared when an import starts.
     @Test func incomingEmptiedAtRunStart() async throws {
