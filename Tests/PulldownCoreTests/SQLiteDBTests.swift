@@ -46,6 +46,22 @@ private func makeDB() throws -> SQLiteDB {
         #expect(rows.first?["n"] == .int(0))
     }
 
+    @Test func nestedTransactionInnerThrowRollsBackAll() throws {
+        let db = try makeDB()
+        try db.execute("CREATE TABLE x (a TEXT)")
+        #expect(throws: TestError.self) {
+            try db.transaction {
+                try db.execute("INSERT INTO x (a) VALUES (?)", [.text("A")])
+                try db.transaction {
+                    try db.execute("INSERT INTO x (a) VALUES (?)", [.text("B")])
+                    throw TestError()
+                }
+            }
+        }
+        let rows = try db.query("SELECT COUNT(*) AS n FROM x")
+        #expect(rows.first?["n"] == .int(0))
+    }
+
     @Test func walModeEnabled() throws {
         let db = try makeDB()
         let rows = try db.query("PRAGMA journal_mode")

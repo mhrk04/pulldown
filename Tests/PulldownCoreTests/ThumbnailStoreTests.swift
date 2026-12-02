@@ -215,6 +215,23 @@ struct ThumbnailStoreTests {
         #expect(gen.calls == 1)
     }
 
+    /// Task 8.3 (SEC-3): a crafted sha256 never becomes a path.
+    @Test func invalidSHAThrowsAndWritesNothing() async throws {
+        let library = try makeLibrary()
+        let item = thumbItem(library, sha: "../../../escaped")
+        let gen = CountingGenerator()
+        let store = ThumbnailStore(library: library, generator: gen)
+        #expect(store.cachedURL(for: item) == nil)
+        await #expect(throws: MediaError.undecodable) {
+            _ = try await store.thumbnail(for: item)
+        }
+        #expect(gen.calls == 0)
+        let unsafe = library.thumbsURL.appendingPathComponent("..")
+            .appendingPathComponent("../../../escaped.jpg").standardizedFileURL
+        #expect(!FileManager.default.fileExists(atPath: unsafe.path))
+        #expect(regularFiles(under: library.thumbsURL).isEmpty)
+    }
+
     @Test func livePairUsesStill() async throws {
         let library = try makeLibrary()
         let motion = thumbRecord(

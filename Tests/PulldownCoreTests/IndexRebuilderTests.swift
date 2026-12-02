@@ -100,7 +100,8 @@ private func truncateLastManifestLine(_ lib: Library) throws {
         try wipe(lib)
         let report = try await rebuild(lib)
         #expect(report == RebuildReport(
-            restoredFromManifest: 5, addedFromDisk: 0, skippedManifestLines: 0, missingFiles: 0))
+            restoredFromManifest: 5, addedFromDisk: 0, skippedManifestLines: 0, missingFiles: 0,
+            invalidEntries: 0))
 
         #expect(try lib.index.itemCount() == 5)
         #expect(try snapshot(lib, catalog) == rowsBefore)
@@ -242,5 +243,63 @@ private func truncateLastManifestLine(_ lib: Library) throws {
         #expect(report.addedFromDisk == 0)
         #expect(report.restoredFromManifest == 1)
         #expect(try lib.index.itemCount() == 1)
+    }
+
+    // Task 8.3 (SEC-3): crafted manifest paths/hashes are never restored.
+    @Test func rebuildSkipsInvalidManifestEntries() async throws {
+        let lib = try makeLibrary()
+        let src = source(try photos(1))
+        let catalog = try await src.catalog()
+        try await importAll(lib, src)
+        let real = try #require(try indexRows(lib, deviceID: devA, catalog).first)
+        // A file that exists at root/escaped.jpg, reachable only through "..".
+        try Data(contentsOf: lib.root.appendingPathComponent(real.relativePath))
+            .write(to: lib.root.appendingPathComponent("escaped.jpg"))
+        var traversal = real
+        traversal.relativePath = "Originals/../escaped.jpg"
+        traversal.deviceFileKey = nil
+        var badHash = real
+        badHash.sha256 = "../../" + String(repeating: "a", count: 58)
+        badHash.deviceFileKey = nil
+        try lib.manifest.append(.imported(traversal))
+        try lib.manifest.append(.imported(badHash))
+        try wipe(lib)
+        let report = try await rebuild(lib)
+        #expect(report.restoredFromManifest == 1)
+        #expect(report.invalidEntries == 2)
+        #expect(try lib.index.itemCount() == 1)
+        #expect(try indexRows(lib, deviceID: devA, catalog).map(\.relativePath) == [real.relativePath])
+    }
+
+    // Task 8.3: a failure during the disk walk leaves the previous index intact.
+    @Test func failedRebuildKeepsPreviousIndex() async throws {
+        let lib = try makeLibrary()
+        let src = source(try photos(2))
+        try await importAll(lib, src)
+        // A row only the index knows about: a reset would lose it.
+        var extra = try #require(try indexRows(lib, deviceID: devA, try await src.catalog()).first)
+        extra.id = nil
+        extra.relativePath = "Originals/extra.jpg"
+        extra.deviceFileKey = nil
+        try lib.index.insertItem(extra)
+        #expect(try lib.index.itemCount() == 3)
+        // An unreadable hand-added file makes hashing throw during the walk.
+        let folder = lib.originalsURL.appendingPathComponent("2023", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let locked = folder.appendingPathComponent("LOCKED.JPG")
+        try jpegData(seed: 77).write(to: locked)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path) }
+        await #expect(throws: (any Error).self) {
+            _ = try await IndexRebuilder().rebuild(lib, inspector: NonReadingInspector())
+        }
+        #expect(try lib.index.itemCount() == 3)
+    }
+}
+
+/// Reports every file as a photo without reading it.
+private struct NonReadingInspector: MediaInspecting {
+    func inspect(_ url: URL) async throws -> MediaInfo {
+        MediaInfo(kind: .photo, captureDate: nil, width: 1, height: 1)
     }
 }

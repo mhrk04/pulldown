@@ -122,6 +122,27 @@ private func deletedEntries(_ lib: Library) throws -> [(key: String, sha: String
         #expect(handles(result.missing) == ["IMG_3.JPG"])
     }
 
+    // Task 8.3 (SEC-3): a row whose path escapes the library is never trusted, even if the
+    // file it points to has the right hash.
+    @Test func invalidStoredPathIsMismatched() async throws {
+        let lib = try makeLibrary()
+        let src = source(try photos(1))
+        try await importAll(lib, src)
+        let set = try await eligible(lib, src)
+        let item = try #require(set.items.first)
+        let outside = lib.root.deletingLastPathComponent()
+            .appendingPathComponent("pulldown-escaped-\(UUID().uuidString).jpg")
+        try Data(contentsOf: try libraryFile(set, lib, handle: "IMG_1.JPG")).write(to: outside)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        var record = item.record
+        record.relativePath = "../" + outside.lastPathComponent
+        let crafted = EligibleSet(items: [EligibleItem(catalogItem: item.catalogItem, record: record)])
+        let result = await runDelete(crafted, lib, src)
+        #expect(await src.deletedHandles.isEmpty)
+        #expect(result.deleted.isEmpty)
+        #expect(handles(result.mismatched) == ["IMG_1.JPG"])
+    }
+
     // TC-001-22
     @Test func livePairAtomic() async throws {
         let lib = try makeLibrary()
