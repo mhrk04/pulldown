@@ -87,7 +87,7 @@ struct FreeUpResultSheet: View {
 
     private func resultView(_ result: DeletionResult) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Deleted \(result.deleted.count) items", systemImage: "trash")
+            Label("Deleted \(itemCountText(result.deleted.count))", systemImage: "trash")
                 .font(.headline)
             if !result.deleted.isEmpty {
                 Text("They stay in Recently Deleted on the iPhone for 30 days before the space is freed.")

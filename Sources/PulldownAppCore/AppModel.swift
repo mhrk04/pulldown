@@ -75,7 +75,9 @@ public final class AppModel {
     public var eligibleBannerText: String? {
         guard let eligible, !eligible.items.isEmpty else { return nil }
         let size = ByteCountFormatter.string(fromByteCount: eligible.totalBytes, countStyle: .file)
-        return "\(eligible.items.count) items (\(size)) on this iPhone are safely in your library."
+        let count = eligible.items.count
+        let verb = count == 1 ? "is" : "are"
+        return "\(itemCountText(count)) (\(size)) on this iPhone \(verb) safely in your library."
     }
 
     @ObservationIgnored private let locationStore: LibraryLocationStore
@@ -181,6 +183,18 @@ public final class AppModel {
     public nonisolated static func planSummaryText(for plan: ImportPlan) -> String {
         var text = "\(plan.newItems.count) new · \(plan.alreadyInLibrary) already in library"
         if !plan.notOnDevice.isEmpty { text += " · \(plan.notOnDevice.count) not on this iPhone" }
+        return text
+    }
+
+    /// The import sheet's size line: "About <size> (N items)", plus "(+K iCloud-only retries)"
+    /// when Everything retries earlier iCloud-only items. Retries are not in the size.
+    public nonisolated static func planSizeText(for plan: ImportPlan) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: plan.selectedBytes, countStyle: .file)
+        var text = "About \(size) (\(itemCountText(plan.selected.count - plan.retryCount)))"
+        if plan.retryCount > 0 {
+            let noun = plan.retryCount == 1 ? "retry" : "retries"
+            text += " (+\(plan.retryCount) iCloud-only \(noun))"
+        }
         return text
     }
 

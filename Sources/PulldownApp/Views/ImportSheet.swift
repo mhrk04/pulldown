@@ -102,7 +102,7 @@ struct ImportPlanView: View {
             }
 
             HStack(spacing: 6) {
-                Text("About \(formatBytes(plan.selectedBytes)) (\(plan.selected.count) items)")
+                Text(AppModel.planSizeText(for: plan))
                     .monospacedDigit()
                 if isPlanning {
                     ProgressView().controlSize(.small)

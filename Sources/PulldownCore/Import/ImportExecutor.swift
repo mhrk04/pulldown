@@ -202,8 +202,9 @@ public actor ImportExecutor {
         var placedURL: URL?
         do {
             if let existing = try library.index.firstItem(sha256: sha),
-               fm.fileExists(atPath: library.root.appendingPathComponent(existing.relativePath).path) {
-                // g. Same bytes already in the library (and the file is still there): point at it.
+               let existingURL = LibraryPath.url(for: existing.relativePath, in: library.root),
+               fm.fileExists(atPath: existingURL.path) {
+                // g. Same bytes already in the library (valid path, file still there): point at it.
                 relativePath = existing.relativePath
                 isDedup = true
             } else {
@@ -236,13 +237,15 @@ public actor ImportExecutor {
         case (.video, .some): kind = .livePhotoVideo
         default: kind = info.kind
         }
-        // Two catalog items can share a device file key (same name, size and second). The
-        // first keeps the key; later twins get `<key>#<handle>` so both are recorded.
+        // Two catalog items can share a device file key (same name, size and second). The plan
+        // records each twin under `<key>#<handle>` (`twinKeys`). If the planned key is somehow
+        // taken already, fall back to `<key>#<handle>`, which also blocks deletion of the key.
         let baseKey = deviceFileKey(deviceID: plan.deviceID, item: item)
+        let plannedKey = plan.recordKeys[item.handle] ?? baseKey
         let recordKey: String
         do {
-            if try library.index.items(deviceFileKeys: [baseKey]).isEmpty {
-                recordKey = baseKey
+            if try library.index.items(deviceFileKeys: [plannedKey]).isEmpty {
+                recordKey = plannedKey
             } else {
                 recordKey = "\(baseKey)#\(item.handle)"
                 if try !library.index.items(deviceFileKeys: [recordKey]).isEmpty {

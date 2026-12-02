@@ -29,16 +29,26 @@ public struct ImportPlan: Sendable, Equatable {
     /// `.everything`) the `notOnDevice` items as retries.
     public let selected: [CatalogItem]
     public let alreadyInLibrary: Int
+    /// Bytes of the selected items, without the `notOnDevice` retries. The space check uses this.
     public let selectedBytes: Int64
     public let destinationPath: String
     public let freeBytes: Int64
     public let spaceCheck: SpaceCheck
+    /// How many of `selected` are `notOnDevice` retries (only with `.everything`), and their bytes.
+    public let retryCount: Int
+    public let retryBytes: Int64
+    /// The key each catalog item is recorded under, by handle (see `twinKeys(for:deviceID:)`).
+    public let recordKeys: [String: String]
 
     public init(
         deviceID: String, deviceName: String, newItems: [CatalogItem], selected: [CatalogItem],
         alreadyInLibrary: Int, selectedBytes: Int64, destinationPath: String,
-        freeBytes: Int64, spaceCheck: SpaceCheck, notOnDevice: [CatalogItem] = []
+        freeBytes: Int64, spaceCheck: SpaceCheck, notOnDevice: [CatalogItem] = [],
+        retryCount: Int = 0, retryBytes: Int64 = 0, recordKeys: [String: String] = [:]
     ) {
+        self.retryCount = retryCount
+        self.retryBytes = retryBytes
+        self.recordKeys = recordKeys
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.newItems = newItems
@@ -70,7 +80,11 @@ public struct ImportPlanner: Sendable {
                 ? a.creationDate < b.creationDate
                 : a.fileName < b.fileName
         }
-        let notKnown = catalog.filter { !knownKeys.contains(deviceFileKey(deviceID: deviceID, item: $0)) }
+        // A twin is known only if its own `<key>#<handle>` has a row.
+        let recordKeys = twinKeys(for: catalog, deviceID: deviceID)
+        let notKnown = catalog.filter { item in
+            !knownKeys.contains(recordKeys[item.handle] ?? deviceFileKey(deviceID: deviceID, item: item))
+        }
         let newItems = notKnown
             .filter { !skippedKeys.contains(deviceFileKey(deviceID: deviceID, item: $0)) }
             .sorted(by: byDateThenName)
@@ -78,23 +92,30 @@ public struct ImportPlanner: Sendable {
             .filter { skippedKeys.contains(deviceFileKey(deviceID: deviceID, item: $0)) }
             .sorted(by: byDateThenName)
 
-        let selected: [CatalogItem]
+        let firstPass: [CatalogItem]
+        let retries: [CatalogItem]
         switch scope {
         case .everything:
-            selected = newItems + notOnDevice
+            firstPass = newItems
+            retries = notOnDevice
         case .oldest(let n):
-            selected = Self.takeOldest(n, from: newItems)
+            firstPass = Self.takeOldest(n, from: newItems)
+            retries = []
         }
 
-        let selectedBytes = selected.reduce(Int64(0)) { $0 + $1.catalogSize }
+        // Retries were iCloud-only last time and most likely still are: they don't count
+        // toward the space check (the executor also adds them to its totals only when tried).
+        let selectedBytes = firstPass.reduce(Int64(0)) { $0 + $1.catalogSize }
+        let retryBytes = retries.reduce(Int64(0)) { $0 + $1.catalogSize }
         let short = selectedBytes + Self.spaceMargin - freeBytes
         let spaceCheck: SpaceCheck = short > 0 ? .insufficient(shortBy: short) : .ok
 
         return ImportPlan(
-            deviceID: deviceID, deviceName: deviceName, newItems: newItems, selected: selected,
+            deviceID: deviceID, deviceName: deviceName, newItems: newItems, selected: firstPass + retries,
             alreadyInLibrary: catalog.count - notKnown.count, selectedBytes: selectedBytes,
             destinationPath: libraryPath, freeBytes: freeBytes, spaceCheck: spaceCheck,
-            notOnDevice: notOnDevice)
+            notOnDevice: notOnDevice, retryCount: retries.count, retryBytes: retryBytes,
+            recordKeys: recordKeys)
     }
 
     /// Takes items in order until at least `n` are taken, pulling in every new

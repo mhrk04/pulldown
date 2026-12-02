@@ -53,3 +53,34 @@ public func deviceFileKey(deviceID: String, item: CatalogItem) -> String {
     let seconds = Int(item.creationDate.timeIntervalSince1970.rounded(.down))
     return "\(deviceID)|\(item.fileName)|\(item.catalogSize)|\(seconds)"
 }
+
+/// The key each catalog item is recorded under, by handle. An item whose `deviceFileKey` is
+/// unique in `catalog` uses it as is. Twins (several items sharing a key) each get
+/// `<key>#<handle>`, so a row for one twin never matches another, and the plain key is never
+/// written for a twin: once the other twins leave the phone, the survivor can't match a row
+/// that belonged to one of them. The planner and the executor both use this.
+public func twinKeys(for catalog: [CatalogItem], deviceID: String) -> [String: String] {
+    let bases = catalog.map { deviceFileKey(deviceID: deviceID, item: $0) }
+    var counts: [String: Int] = [:]
+    for base in bases { counts[base, default: 0] += 1 }
+    var keys: [String: String] = [:]
+    for (item, base) in zip(catalog, bases) {
+        keys[item.handle] = (counts[base] ?? 0) > 1 ? "\(base)#\(item.handle)" : base
+    }
+    return keys
+}
+
+/// Plain keys that have, or had, a twin row (`<key>#…`) among `recordedKeys`. Such a key is
+/// never trusted for deletion: the row under the plain key may belong to a different twin.
+/// Every prefix ending before a `#` counts, which can only add keys (stricter), never miss one.
+func twinBaseKeys(in recordedKeys: Set<String>) -> Set<String> {
+    var bases: Set<String> = []
+    for key in recordedKeys where key.contains("#") {
+        var index = key.startIndex
+        while let hash = key[index...].firstIndex(of: "#") {
+            bases.insert(String(key[..<hash]))
+            index = key.index(after: hash)
+        }
+    }
+    return bases
+}

@@ -337,7 +337,10 @@ extension PulldownApp {
                 ui.errorMessage = "Could not create the library: \(error.localizedDescription)"
             }
         }
-        if let n = options.seedDemoCount {
+        if options.seedDemoCount != nil,
+           !AutoFlowGuard.allowsSeedDemo(fakeDevice: options.fakeDeviceCount != nil) {
+            verifyLog("seed-demo: error: --seed-demo requires --fake-device; refusing")
+        } else if let n = options.seedDemoCount {
             let start = Date()
             let result = await model.seedDemo(count: n)
             let ms = Int(Date().timeIntervalSince(start) * 1000)

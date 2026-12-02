@@ -55,7 +55,7 @@ struct GridView: View {
                         cell(item).id(item.id)
                     }
                 } header: {
-                    Text("\(section.title) · \(section.items.count) items")
+                    Text("\(section.title) · \(itemCountText(section.items.count))")
                         .font(.headline)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 12)

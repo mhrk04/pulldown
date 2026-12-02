@@ -44,17 +44,20 @@ public struct DeletionPlanner: Sendable {
             rowByKey[key] = row
         }
 
-        // A key shared by several catalog items can't tell which one was imported (FM1).
-        let duplicateKeys = Self.duplicates(keys)
+        // A key shared by several catalog items can't tell which one was imported (FM1). A key
+        // that has a twin row (`<key>#…`) stays blocked after the twins are gone: the row under
+        // the plain key may belong to a twin that is no longer on the phone.
+        let blocked = Self.duplicates(keys)
+            .union(twinBaseKeys(in: try index.knownDeviceFileKeys(deviceID: deviceID)))
 
         var brokenPairs: Set<String> = []
-        for (item, key) in zip(catalog, keys) where rowByKey[key] == nil || duplicateKeys.contains(key) {
+        for (item, key) in zip(catalog, keys) where rowByKey[key] == nil || blocked.contains(key) {
             if let pair = item.livePairKey { brokenPairs.insert(pair) }
         }
 
         var items: [EligibleItem] = []
         for (item, key) in zip(catalog, keys) {
-            guard !duplicateKeys.contains(key), let record = rowByKey[key] else { continue }
+            guard !blocked.contains(key), let record = rowByKey[key] else { continue }
             if let pair = item.livePairKey, brokenPairs.contains(pair) { continue }
             items.append(EligibleItem(catalogItem: item, record: record))
         }
@@ -89,7 +92,7 @@ public struct DeletionConfirmation: Sendable {
 
     public var message: String {
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-        return "Delete \(count) items (\(size)) from this iPhone? If iCloud Photos is on, they will also be deleted from iCloud and your other devices. They stay in Recently Deleted on the iPhone for 30 days before the space is freed."
+        return "Delete \(itemCountText(count)) (\(size)) from this iPhone? If iCloud Photos is on, they will also be deleted from iCloud and your other devices. They stay in Recently Deleted on the iPhone for 30 days before the space is freed."
     }
 
     public func confirm(_ set: EligibleSet) -> ConfirmedDeletion {
@@ -149,7 +152,15 @@ public struct DeletionExecutor: Sendable {
             return result
         }
         let freshKeys = fresh.map { deviceFileKey(deviceID: source.deviceID, item: $0) }
-        let duplicateKeys = DeletionPlanner.duplicates(freshKeys)
+        // Twins on the phone now, or a twin row in the library, block the key (see the planner).
+        let duplicateKeys: Set<String>
+        do {
+            duplicateKeys = DeletionPlanner.duplicates(freshKeys).union(
+                twinBaseKeys(in: try library.index.knownDeviceFileKeys(deviceID: source.deviceID)))
+        } catch {
+            result.failed = confirmed.map { ($0, "Could not read the library index: \(error)") }
+            return result
+        }
         var freshByKey: [String: CatalogItem] = [:]
         for (item, key) in zip(fresh, freshKeys) where freshByKey[key] == nil {
             freshByKey[key] = item
@@ -160,8 +171,14 @@ public struct DeletionExecutor: Sendable {
         var badPairs: Set<String> = []
         let fm = FileManager.default
         for item in confirmed {
-            let key = item.record.deviceFileKey
-                ?? deviceFileKey(deviceID: source.deviceID, item: item.catalogItem)
+            let baseKey = deviceFileKey(deviceID: source.deviceID, item: item.catalogItem)
+            let key = item.record.deviceFileKey ?? baseKey
+            if key != baseKey {
+                // A twin row (`<key>#<handle>`): which phone item it belongs to can't be proven.
+                result.failed.append((item, Self.duplicateReason))
+                if let pair = item.catalogItem.livePairKey ?? item.record.livePairKey { badPairs.insert(pair) }
+                continue
+            }
             guard let freshItem = freshByKey[key] else {
                 // Gone from the device: nothing to delete, but its Live partner must stay.
                 if let pair = item.catalogItem.livePairKey ?? item.record.livePairKey { badPairs.insert(pair) }
