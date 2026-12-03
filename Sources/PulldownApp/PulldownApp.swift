@@ -14,6 +14,9 @@ enum Main {
         if CommandLine.arguments.contains("--probe") {
             Probe.runAndExit()
         }
+        if CommandLine.arguments.contains("--probe-live") {
+            Probe.runAndExit(live: true)
+        }
         PulldownApp.main()
     }
 }
