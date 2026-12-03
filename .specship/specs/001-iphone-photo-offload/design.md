@@ -231,14 +231,20 @@ The SwiftPM package has the modules below.
 
 - Exact Info.plist keys and entitlements that ImageCaptureCore authorization needs on
   macOS 27 (verify empirically with a real device).
-  - Device spike (2026-11-28): deferred. The read-only probe (`Pulldown --probe`) is built.
-    Its first run saw no iPhone on USB (a connection issue; no TCC denial and no usage key
-    named). The ImageCaptureCore authorization APIs (`requestContentsAuthorization` /
-    `requestControlAuthorization`) are `IC_UNAVAILABLE(macos)`, so macOS gating happens at
-    session open / Trust. Still unverified on a real device: ptpObjectHandle values,
-    groupUUID for Live Photos, the download filename for converted HEIC→JPG, the iCloud-only
-    and unplug error codes, and the delete result shape. Verified in Task 7.1 by running
-    `build/Pulldown.app/Contents/MacOS/Pulldown --probe` first.
+  - Device spike (2026-12-03, real iPhone over USB, read-only `Pulldown --probe`): it
+    worked with the current Info.plist, so no usage key or entitlement was needed. ImageCapture
+    logged `device | authorized`. `ptpcamerad` checked `kTCCServiceSystemPolicyRemovableVolumes`,
+    attributed to the launching host process. The authorization APIs are `IC_UNAVAILABLE(macos)`,
+    so gating happens at session open / Trust. States went noDevice → needsUnlockAndTrust (transient,
+    under 30 ms on a trusted phone) → loadingCatalog → ready in about 6 s. Catalog: 9454 items
+    (HEIC 6070, JPG 3027, PNG 187, MOV 164, MP4 6), 17.14 GB, no zero sizes, no missing dates.
+    UTIs are only `public.image`/`public.movie`, so the type comes from the extension. Every handle
+    is `oid:` (`ptpObjectHandle` not used). The live-pair key always came from `groupUUID`
+    (no name fallback), but most stills with a groupUUID have no MOV partner in the catalog.
+    A 7.8 KB JPG downloaded with the same name and a size equal to catalogSize. HEIC names
+    in the catalog suggest "Keep Originals", but HEIC→JPG conversion is unconfirmed. Still
+    unverified: iCloud-only and unplug error codes, and the delete result shape. Details are in
+    `.specship/artifacts/traces/manual-results.md` (MC-1 step 0).
 - Test framework (resolved 2026-11-28): XCTest is unavailable without Xcode. Swift Testing works
   when the test target passes `-plugin-path /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing`.
   System SQLite 3.54 has FTS5.
