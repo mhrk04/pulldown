@@ -140,10 +140,13 @@ enum Probe {
             log("oldest: \(day.string(from: lo))  newest: \(day.string(from: hi))")
         }
 
-        let keyed = items.compactMap(\.livePairKey)
-        let fromName = keyed.filter { $0.hasPrefix("name:") }.count
-        log("livePairKey non-nil: \(keyed.count) (groupUUID: \(keyed.count - fromName), name fallback: \(fromName))")
-        log("distinct pair keys: \(Set(keyed).count)")
+        let sidecars = items.flatMap(\.sidecars)
+        var byKind: [SidecarKind: Int] = [:]
+        for s in sidecars { byKind[s.kind, default: 0] += 1 }
+        let sidecarBytes = sidecars.reduce(Int64(0)) { $0 + $1.catalogSize }
+        log("items with sidecars: \(items.filter { !$0.sidecars.isEmpty }.count); sidecars: \(sidecars.count) (liveVideo=\(byKind[.liveVideo] ?? 0) adjustment=\(byKind[.adjustment] ?? 0) other=\(byKind[.other] ?? 0))")
+        log(String(format: "sidecar bytes: %.2f GB; total incl. sidecars: %.2f GB",
+                   Double(sidecarBytes) / 1e9, Double(total + sidecarBytes) / 1e9))
 
         let numeric = items.filter { UInt64($0.handle) != nil }.count
         let oid = items.filter { $0.handle.hasPrefix("oid:") }.count
@@ -151,7 +154,7 @@ enum Probe {
         log("UTIs: " + Set(items.map(\.uti)).sorted().joined(separator: ","))
 
         for (i, item) in items.prefix(5).enumerated() {
-            log("item[\(i)]: ext=\(ext(item.fileName)) name=\(short(item.fileName)) size=\(item.catalogSize) date=\(item.creationDate == .distantPast ? "none" : day.string(from: item.creationDate)) pairKey=\(item.livePairKey != nil)")
+            log("item[\(i)]: ext=\(ext(item.fileName)) name=\(short(item.fileName)) size=\(item.catalogSize) date=\(item.creationDate == .distantPast ? "none" : day.string(from: item.creationDate)) sidecars=\(item.sidecars.count)")
         }
     }
 

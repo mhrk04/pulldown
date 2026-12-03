@@ -102,10 +102,12 @@ public struct BrowserQuery: Sendable {
     private var db: SQLiteDB { library.index.db }
 
     /// Rows shown in the browser: the first row per relative path, minus Live videos whose
-    /// still is present. Written as a per-row predicate so SQLite can drive from the FTS or
-    /// another filter and only check candidate rows.
+    /// still is present, minus `.other` rows (AAE edit files and other sidecars). Written as a
+    /// per-row predicate so SQLite can drive from the FTS or another filter and only check
+    /// candidate rows.
     private static let visible = """
-        NOT EXISTS (SELECT 1 FROM items d WHERE d.relative_path = i.relative_path AND d.id < i.id)
+        i.media_kind != 'other'
+        AND NOT EXISTS (SELECT 1 FROM items d WHERE d.relative_path = i.relative_path AND d.id < i.id)
         AND NOT (i.media_kind = 'live_photo_video' AND i.live_pair_key IS NOT NULL
                  AND EXISTS (SELECT 1 FROM items s WHERE s.live_pair_key = i.live_pair_key
                              AND s.media_kind = 'live_photo_still'))

@@ -29,7 +29,8 @@ public struct ImportPlan: Sendable, Equatable {
     /// `.everything`) the `notOnDevice` items as retries.
     public let selected: [CatalogItem]
     public let alreadyInLibrary: Int
-    /// Bytes of the selected items, without the `notOnDevice` retries. The space check uses this.
+    /// Bytes of the selected items including their sidecars, without the `notOnDevice` retries.
+    /// The space check uses this.
     public let selectedBytes: Int64
     public let destinationPath: String
     public let freeBytes: Int64
@@ -82,8 +83,11 @@ public struct ImportPlanner: Sendable {
         }
         // A twin is known only if its own `<key>#<handle>` has a row.
         let recordKeys = twinKeys(for: catalog, deviceID: deviceID)
+        // An item with sidecars is known only if the item and every sidecar have a row.
         let notKnown = catalog.filter { item in
-            !knownKeys.contains(recordKeys[item.handle] ?? deviceFileKey(deviceID: deviceID, item: item))
+            let key = recordKeys[item.handle] ?? deviceFileKey(deviceID: deviceID, item: item)
+            return !knownKeys.contains(key)
+                || !sidecarKeys(stillKey: key, sidecars: item.sidecars).allSatisfy(knownKeys.contains)
         }
         let newItems = notKnown
             .filter { !skippedKeys.contains(deviceFileKey(deviceID: deviceID, item: $0)) }
@@ -105,8 +109,9 @@ public struct ImportPlanner: Sendable {
 
         // Retries were iCloud-only last time and most likely still are: they don't count
         // toward the space check (the executor also adds them to its totals only when tried).
-        let selectedBytes = firstPass.reduce(Int64(0)) { $0 + $1.catalogSize }
-        let retryBytes = retries.reduce(Int64(0)) { $0 + $1.catalogSize }
+        // Sizes include sidecars (a Live Photo's video is often larger than its still).
+        let selectedBytes = firstPass.reduce(Int64(0)) { $0 + $1.totalSize }
+        let retryBytes = retries.reduce(Int64(0)) { $0 + $1.totalSize }
         let short = selectedBytes + Self.spaceMargin - freeBytes
         let spaceCheck: SpaceCheck = short > 0 ? .insufficient(shortBy: short) : .ok
 

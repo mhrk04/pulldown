@@ -14,12 +14,6 @@ private func icError(_ code: Int, underlying: NSError? = nil) -> NSError {
     return NSError(domain: ICErrorDomain, code: code, userInfo: info)
 }
 
-private let t0 = Date(timeIntervalSince1970: 1_760_000_000)
-
-private func item(_ name: String, _ date: Date, key: String? = nil, uti: String = "public.heic") -> CatalogItem {
-    CatalogItem(handle: "h-\(name)", fileName: name, catalogSize: 100, creationDate: date, uti: uti, livePairKey: key)
-}
-
 // MARK: - mapError
 
 @Test func mapErrorDisconnected() {
@@ -61,39 +55,6 @@ private func item(_ name: String, _ date: Date, key: String? = nil, uti: String 
     // A plain downloadFailed (no ENOENT underneath) is not proof the file is missing.
     let plain = icError(ICReturn.Code.downloadFailed.rawValue)
     #expect(ICCMapping.mapError(plain, deviceRemoved: false) == .other(plain.localizedDescription))
-}
-
-// MARK: - livePairingFromNames
-
-@Test func livePairFallback() {
-    let items = [item("IMG_7.HEIC", t0), item("IMG_7.MOV", t0.addingTimeInterval(1), uti: "com.apple.quicktime-movie")]
-    let out = ICCMapping.livePairingFromNames(items)
-    #expect(out.map(\.fileName) == ["IMG_7.HEIC", "IMG_7.MOV"])
-    #expect(out.map(\.livePairKey) == ["name:IMG_7", "name:IMG_7"])
-}
-
-@Test func livePairFallbackRespectsWindow() {
-    let items = [item("IMG_7.HEIC", t0), item("IMG_7.MOV", t0.addingTimeInterval(5), uti: "com.apple.quicktime-movie")]
-    let out = ICCMapping.livePairingFromNames(items)
-    #expect(out.map(\.livePairKey) == [nil, nil])
-}
-
-@Test func livePairKeepsExistingKey() {
-    let items = [
-        item("IMG_9.HEIC", t0, key: "uuid-1"),
-        item("IMG_9.MOV", t0.addingTimeInterval(1), key: "uuid-1", uti: "com.apple.quicktime-movie"),
-        item("IMG_10.JPG", t0, uti: "public.jpeg"),
-    ]
-    let out = ICCMapping.livePairingFromNames(items)
-    #expect(out == items)
-}
-
-@Test func livePairCaseInsensitive() {
-    let items = [item("img_8.heic", t0), item("IMG_8.MOV", t0.addingTimeInterval(1.5), uti: "com.apple.quicktime-movie")]
-    let out = ICCMapping.livePairingFromNames(items)
-    #expect(out[0].livePairKey != nil)
-    #expect(out[0].livePairKey == out[1].livePairKey)
-    #expect(out[0].livePairKey?.lowercased() == "name:img_8")
 }
 
 // MARK: - sidecarItems (M9.1)

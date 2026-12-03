@@ -529,6 +529,30 @@ private func folder(_ date: Date) -> String {
         }
     }
 
+    // M9.1: an edit file that appears on the phone after the import is added next to the
+    // existing files; the still is not copied or recorded again.
+    @Test func sidecarAddedLaterCompletesGroup() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 5)
+        let still = try jpegData(seed: 5)
+        let src = source([livePhoto("IMG_5", created, still: still, mov: movBytes)])
+        _ = try await importAll(lib, src)
+        await src.setItems([livePhoto("IMG_5", created, still: still, mov: movBytes, aae: aaeBytes)])
+
+        let plan = try await planAll(src, library: lib)
+        #expect(plan.newItems.count == 1)
+        let r = await ImportExecutor(library: lib, source: src, inspector: StubInspector()).run(plan)
+        #expect(r.copied == 1)
+        #expect(r.failed.isEmpty)
+        let f = folder(created)
+        #expect(originals(lib) == ["\(f)/IMG_5.AAE", "\(f)/IMG_5.HEIC", "\(f)/IMG_5.MOV"])
+        #expect(try lib.index.itemCount() == 3)
+        let key = deviceFileKey(deviceID: devA, item: try #require(try await src.catalog().first))
+        let edit = try #require(try lib.index.items(deviceFileKeys: [key + "|sidecar:adjustment"]).first)
+        #expect(edit.livePairKey == "live:" + key)
+        #expect(try await planAll(src, library: lib).newItems.isEmpty)
+    }
+
     // M9.1: progress totals include sidecar bytes.
     @Test func progressCountsSidecarBytes() async throws {
         let lib = try makeLibrary()

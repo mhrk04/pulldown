@@ -15,9 +15,12 @@ public actor DemoPhotoSource: PhotoSource {
     private struct Entry {
         let item: CatalogItem
         let bytes: Data
+        /// Bytes of each sidecar, by sidecar handle.
+        let sidecarBytes: [String: Data]
     }
 
     private let count: Int
+    private let adjustmentEvery: Int?
     private let disconnectAfter: Int?
     private let delayMillis: Int
     private let anchor: Date
@@ -26,11 +29,14 @@ public actor DemoPhotoSource: PhotoSource {
     private var downloads = 0
     private var connected = true
 
+    /// `adjustmentEvery`: every n-th item gets an `.AAE` edit sidecar (none when nil).
     public init(
         count: Int, disconnectAfter: Int? = nil, delayMillis: Int = 0,
-        deviceID: String = "demo-device", name: String = "Demo iPhone", now: Date = Date()
+        deviceID: String = "demo-device", name: String = "Demo iPhone", now: Date = Date(),
+        adjustmentEvery: Int? = nil
     ) {
         self.count = max(count, 0)
+        self.adjustmentEvery = adjustmentEvery.flatMap { $0 > 0 ? $0 : nil }
         self.disconnectAfter = disconnectAfter
         self.delayMillis = max(delayMillis, 0)
         self.deviceID = deviceID
@@ -62,7 +68,14 @@ public actor DemoPhotoSource: PhotoSource {
     public func downloadSidecar(
         _ sidecar: SidecarItem, of item: CatalogItem, into directory: URL
     ) async throws -> URL {
-        throw SourceError.other("sidecars not supported yet")
+        guard connected else { throw SourceError.disconnected }
+        guard !deleted.contains(item.handle),
+              let entry = try allEntries().first(where: { $0.item.handle == item.handle }),
+              let bytes = entry.sidecarBytes[sidecar.handle]
+        else { throw SourceError.other("unknown sidecar handle \(sidecar.handle)") }
+        let target = directory.appendingPathComponent(sidecar.fileName)
+        try bytes.write(to: target)
+        return target
     }
 
     public func delete(_ items: [CatalogItem]) async throws -> [String: DeleteOutcome] {
@@ -88,10 +101,20 @@ public actor DemoPhotoSource: PhotoSource {
             let date = anchor.addingTimeInterval(-(span * fraction).rounded(.down))
             let bytes = try Self.jpeg(index: i, date: date)
             let name = String(format: "IMG_%04d.JPG", i + 1)
+            var sidecars: [SidecarItem] = []
+            var sidecarBytes: [String: Data] = [:]
+            if let every = adjustmentEvery, (i + 1) % every == 0 {
+                let edit = Data("<?xml version=\"1.0\"?><plist><dict><key>demo</key><integer>\(i)</integer></dict></plist>".utf8)
+                let sidecar = SidecarItem(
+                    handle: "demo:\(i)/aae", fileName: String(format: "IMG_%04d.AAE", i + 1),
+                    catalogSize: Int64(edit.count), kind: .adjustment)
+                sidecars.append(sidecar)
+                sidecarBytes[sidecar.handle] = edit
+            }
             let item = CatalogItem(
                 handle: "demo:\(i)", fileName: name, catalogSize: Int64(bytes.count),
-                creationDate: date, uti: UTType.jpeg.identifier, livePairKey: nil)
-            return Entry(item: item, bytes: bytes)
+                creationDate: date, uti: UTType.jpeg.identifier, livePairKey: nil, sidecars: sidecars)
+            return Entry(item: item, bytes: bytes, sidecarBytes: sidecarBytes)
         }
         entries = built
         return built

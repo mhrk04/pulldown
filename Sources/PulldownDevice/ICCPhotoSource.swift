@@ -69,57 +69,28 @@ public enum ICCMapping {
         }
     }
 
-    /// Maps a still's sidecar files to `SidecarItem`s (not implemented yet).
+    /// Maps a file's sidecars to `SidecarItem`s, keeping their order. `.mov` is the Live Photo
+    /// video and `.aae` an edit file (case-insensitive). Any other sidecar is kept as `.other`,
+    /// because deleting the file on the phone deletes all its sidecars, so all must be copied.
     public static func sidecarItems(_ files: [SidecarFileInfo]) -> [SidecarItem] {
-        []
+        files.map { file in
+            let name = file.name ?? ""
+            let kind: SidecarKind
+            switch (name as NSString).pathExtension.lowercased() {
+            case "mov": kind = .liveVideo
+            case "aae": kind = .adjustment
+            default: kind = .other
+            }
+            return SidecarItem(handle: file.handle, fileName: name, catalogSize: file.fileSize, kind: kind)
+        }
     }
 
-    static let stillExtensions: Set<String> = ["heic", "heif", "jpg", "jpeg"]
-    static let movieExtensions: Set<String> = ["mov"]
-    static let pairWindow: TimeInterval = 2
-
-    /// Fallback Live Photo pairing for items without a `livePairKey`: same base name
-    /// (case-insensitive), a HEIC/JPG still plus a MOV, created within 2 s of each other.
-    /// The shared key is `"name:<still base name>"`. Order and already-keyed items are kept.
-    public static func livePairingFromNames(_ items: [CatalogItem]) -> [CatalogItem] {
-        func split(_ name: String) -> (base: String, ext: String) {
-            let ns = name as NSString
-            return (ns.deletingPathExtension, ns.pathExtension.lowercased())
-        }
-
-        var stills: [String: [Int]] = [:]
-        var movies: [String: [Int]] = [:]
-        for (i, item) in items.enumerated() where item.livePairKey == nil {
-            let (base, ext) = split(item.fileName)
-            guard !base.isEmpty else { continue }
-            if stillExtensions.contains(ext) { stills[base.lowercased(), default: []].append(i) }
-            else if movieExtensions.contains(ext) { movies[base.lowercased(), default: []].append(i) }
-        }
-
-        var keys: [Int: String] = [:]
-        for (base, stillIdx) in stills {
-            var free = movies[base] ?? []
-            for s in stillIdx {
-                let date = items[s].creationDate
-                let best = free.enumerated()
-                    .map { ($0.offset, abs(items[$0.element].creationDate.timeIntervalSince(date))) }
-                    .filter { $0.1 <= pairWindow }
-                    .min { $0.1 < $1.1 }
-                guard let (pos, _) = best else { continue }
-                let m = free.remove(at: pos)
-                let key = "name:" + split(items[s].fileName).base
-                keys[s] = key
-                keys[m] = key
-            }
-        }
-        guard !keys.isEmpty else { return items }
-
-        return items.enumerated().map { i, item in
-            guard let key = keys[i] else { return item }
-            return CatalogItem(
-                handle: item.handle, fileName: item.fileName, catalogSize: item.catalogSize,
-                creationDate: item.creationDate, uti: item.uti, livePairKey: key)
-        }
+    /// A per-connection handle: the PTP object handle if the device reports one, else the
+    /// object's identity (`oid:…`), which stays unique while the catalog holds the object.
+    static func handle(for file: ICCameraItem) -> String {
+        file.ptpObjectHandle != 0
+            ? "\(file.ptpObjectHandle)"
+            : "oid:" + String(UInt(bitPattern: ObjectIdentifier(file).hashValue), radix: 16)
     }
 }
 
@@ -157,21 +128,29 @@ public final class ICCPhotoSource: NSObject, PhotoSource, @unchecked Sendable {
         var map: [String: ICCameraFile] = [:]
         var items: [CatalogItem] = []
         for file in (device.mediaFiles ?? []).compactMap({ $0 as? ICCameraFile }) {
-            let handle = file.ptpObjectHandle != 0
-                ? "\(file.ptpObjectHandle)"
-                : "oid:" + String(UInt(bitPattern: ObjectIdentifier(file).hashValue), radix: 16)
+            let handle = ICCMapping.handle(for: file)
             map[handle] = file
-            let group = file.groupUUID
+            // A Live Photo's video (and an edit file) is a sidecar of the still, never a
+            // top-level item. groupUUID is shared by originals and their IMG_E* edits, so it
+            // is not used for pairing. Sidecars need handles of their own for download.
+            var infos: [ICCMapping.SidecarFileInfo] = []
+            for sidecar in (file.sidecarFiles ?? []).compactMap({ $0 as? ICCameraFile }) {
+                let sidecarHandle = ICCMapping.handle(for: sidecar)
+                map[sidecarHandle] = sidecar
+                infos.append(ICCMapping.SidecarFileInfo(
+                    handle: sidecarHandle, name: sidecar.name, fileSize: Int64(sidecar.fileSize)))
+            }
             items.append(CatalogItem(
                 handle: handle,
                 fileName: file.name ?? "",
                 catalogSize: Int64(file.fileSize),
                 creationDate: file.fileCreationDate ?? file.creationDate ?? .distantPast,
                 uti: file.uti ?? "public.data",
-                livePairKey: (group?.isEmpty ?? true) ? nil : group))
+                livePairKey: nil,
+                sidecars: ICCMapping.sidecarItems(infos)))
         }
         state.withLockUnchecked { $0.files = map }
-        return ICCMapping.livePairingFromNames(items)
+        return items
     }
 
     private func file(for handle: String) throws -> ICCameraFile {
@@ -185,8 +164,19 @@ public final class ICCPhotoSource: NSObject, PhotoSource, @unchecked Sendable {
     }
 
     public func download(_ item: CatalogItem, into directory: URL) async throws -> URL {
-        let file = try file(for: item.handle)
-        let safeName = FileNamer.sanitize(item.fileName)
+        try await requestDownload(try file(for: item.handle), fileName: item.fileName, into: directory)
+    }
+
+    /// Downloads the sidecar's own `ICCameraFile` (not the still with the sidecar option), so
+    /// it lands under a name Pulldown chose.
+    public func downloadSidecar(
+        _ sidecar: SidecarItem, of item: CatalogItem, into directory: URL
+    ) async throws -> URL {
+        try await requestDownload(try file(for: sidecar.handle), fileName: sidecar.fileName, into: directory)
+    }
+
+    private func requestDownload(_ file: ICCameraFile, fileName: String, into directory: URL) async throws -> URL {
+        let safeName = FileNamer.sanitize(fileName)
         let options: [ICDownloadOption: Any] = [
             .downloadsDirectoryURL: directory,
             .saveAsFilename: safeName,
@@ -209,12 +199,7 @@ public final class ICCPhotoSource: NSObject, PhotoSource, @unchecked Sendable {
         return url
     }
 
-    public func downloadSidecar(
-        _ sidecar: SidecarItem, of item: CatalogItem, into directory: URL
-    ) async throws -> URL {
-        throw SourceError.other("sidecars not supported yet")
-    }
-
+    /// Deletes the top-level files. The phone removes their sidecars with them.
     public func delete(_ items: [CatalogItem]) async throws -> [String: DeleteOutcome] {
         if isRemoved { throw SourceError.disconnected }
         var outcomes: [String: DeleteOutcome] = [:]

@@ -97,6 +97,19 @@ public func deviceFileKey(deviceID: String, item: CatalogItem) -> String {
     return "\(deviceID)|\(item.fileName)|\(item.catalogSize)|\(seconds)"
 }
 
+/// The keys the sidecars of an item are recorded under, in `sidecars` order:
+/// `<still key>|sidecar:<kind>`, and `…:<n>` for the n-th (n ≥ 2) sidecar of the same kind.
+/// `stillKey` is the key the item itself is recorded under (see `twinKeys(for:deviceID:)`).
+public func sidecarKeys(stillKey: String, sidecars: [SidecarItem]) -> [String] {
+    var seen: [SidecarKind: Int] = [:]
+    return sidecars.map { sidecar in
+        let n = seen[sidecar.kind, default: 0] + 1
+        seen[sidecar.kind] = n
+        let key = "\(stillKey)|sidecar:\(sidecar.kind.rawValue)"
+        return n == 1 ? key : "\(key):\(n)"
+    }
+}
+
 /// The key each catalog item is recorded under, by handle. An item whose `deviceFileKey` is
 /// unique in `catalog` uses it as is. Twins (several items sharing a key) each get
 /// `<key>#<handle>`, so a row for one twin never matches another, and the plain key is never

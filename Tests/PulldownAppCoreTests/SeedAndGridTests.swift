@@ -97,3 +97,25 @@ import Testing
             == b.map { deviceFileKey(deviceID: "demo-device", item: $0) })
     }
 }
+
+// M9.1: the demo iPhone can attach AAE edit sidecars; they are imported, hidden and counted.
+@Suite struct DemoSidecarTests {
+    @Test func demoSidecarsImportHiddenAndEligible() async throws {
+        let lib = try Library.create(inParent: try makeTempDir())
+        let source = DemoPhotoSource(
+            count: 4, deviceID: "demo-aae", now: Date(timeIntervalSince1970: 1_767_225_600), adjustmentEvery: 2)
+        let catalog = try await source.catalog()
+        #expect(catalog.filter { !$0.sidecars.isEmpty }.map(\.fileName) == ["IMG_0002.JPG", "IMG_0004.JPG"])
+        let plan = try ImportPlanner().plan(
+            catalog: catalog, deviceID: source.deviceID, deviceName: source.deviceName, scope: .everything,
+            knownKeys: [], freeBytes: 1 << 50, libraryPath: lib.root.path)
+        let r = await ImportExecutor(library: lib, source: source).run(plan)
+        #expect(r.copied == 4)
+        #expect(r.failed.isEmpty)
+        #expect(try lib.index.itemCount() == 6)
+        #expect(try BrowserQuery(library: lib).counts().all == 4)
+        let set = try DeletionPlanner().eligible(catalog: catalog, deviceID: source.deviceID, index: lib.index)
+        #expect(set.items.count == 4)
+        #expect(set.totalBytes == catalog.reduce(Int64(0)) { $0 + $1.totalSize })
+    }
+}

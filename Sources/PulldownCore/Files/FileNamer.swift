@@ -63,6 +63,37 @@ public enum FileNamer {
         }
     }
 
+    /// Like `resolveDestination`, for files that must share one base name (a still and its
+    /// sidecars): probes `base.<ext>…`, then `base-1.<ext>…`, and so on, and takes the first
+    /// suffix at which every part is free or already holds identical bytes. `base` should come
+    /// from a sanitized name. Returns one destination per part, in order.
+    public static func resolveGroupDestination(
+        base: String,
+        parts: [(ext: String?, sha256: String)],
+        folder: URL,
+        hashOf: (URL) throws -> String
+    ) throws -> [Destination] {
+        let fm = FileManager.default
+        var n = 0
+        while true {
+            let candidate = n == 0 ? base : "\(base)-\(n)"
+            var result: [Destination] = []
+            for part in parts {
+                let url = folder.appendingPathComponent(
+                    truncate(joined(base: candidate, ext: part.ext)), isDirectory: false)
+                if !fm.fileExists(atPath: url.path) {
+                    result.append(.new(url))
+                } else if try hashOf(url) == part.sha256 {
+                    result.append(.existingIdentical(url))
+                } else {
+                    break
+                }
+            }
+            if result.count == parts.count { return result }
+            n += 1
+        }
+    }
+
     // MARK: - Helpers
 
     /// Splits off the last extension. A name with no dot past the first character has none.

@@ -4,22 +4,25 @@ import Foundation
 public struct EligibleItem: Sendable {
     public let catalogItem: CatalogItem
     public let record: ItemRecord
+    /// The rows of the item's sidecars, in `catalogItem.sidecars` order.
+    public let sidecarRecords: [ItemRecord]
 
-    public init(catalogItem: CatalogItem, record: ItemRecord) {
+    public init(catalogItem: CatalogItem, record: ItemRecord, sidecarRecords: [ItemRecord] = []) {
         self.catalogItem = catalogItem
         self.record = record
+        self.sidecarRecords = sidecarRecords
     }
 }
 
 /// Items that may be deleted from the device, in catalog order.
 public struct EligibleSet: Sendable {
     public let items: [EligibleItem]
-    /// Sum of `catalogSize` over `items`.
+    /// Sum of `totalSize` (item plus sidecars) over `items`.
     public let totalBytes: Int64
 
     public init(items: [EligibleItem]) {
         self.items = items
-        self.totalBytes = items.reduce(Int64(0)) { $0 + $1.catalogItem.catalogSize }
+        self.totalBytes = items.reduce(Int64(0)) { $0 + $1.catalogItem.totalSize }
     }
 
     public init(items: [EligibleItem], totalBytes: Int64) {
@@ -32,11 +35,14 @@ public struct EligibleSet: Sendable {
 public struct DeletionPlanner: Sendable {
     public init() {}
 
-    /// Catalog items whose `device_file_key` has a row with `deletedFromDeviceAt == nil`.
-    /// A Live Photo pair is included only if every member is eligible.
+    /// Catalog items whose `device_file_key` has a row with `deletedFromDeviceAt == nil`, and
+    /// whose sidecars each have such a row too (see `sidecarRows`): deleting an item on the
+    /// phone deletes its sidecars. A pair of items sharing a `livePairKey` is included only if
+    /// every member is eligible.
     public func eligible(catalog: [CatalogItem], deviceID: String, index: IndexStore) throws -> EligibleSet {
         let keys = catalog.map { deviceFileKey(deviceID: deviceID, item: $0) }
-        let rows = try index.items(deviceFileKeys: Set(keys))
+        let partKeys = zip(catalog, keys).flatMap { sidecarKeys(stillKey: $1, sidecars: $0.sidecars) }
+        let rows = try index.items(deviceFileKeys: Set(keys + partKeys))
 
         var rowByKey: [String: ItemRecord] = [:]
         for row in rows where row.deletedFromDeviceAt == nil {
@@ -51,17 +57,37 @@ public struct DeletionPlanner: Sendable {
             .union(twinBaseKeys(in: try index.knownDeviceFileKeys(deviceID: deviceID)))
 
         var brokenPairs: Set<String> = []
-        for (item, key) in zip(catalog, keys) where rowByKey[key] == nil || blocked.contains(key) {
+        for (item, key) in zip(catalog, keys)
+        where rowByKey[key] == nil || blocked.contains(key)
+            || Self.sidecarRows(for: item, stillKey: key, rowByKey: rowByKey) == nil {
             if let pair = item.livePairKey { brokenPairs.insert(pair) }
         }
 
         var items: [EligibleItem] = []
         for (item, key) in zip(catalog, keys) {
-            guard !blocked.contains(key), let record = rowByKey[key] else { continue }
+            guard !blocked.contains(key), let record = rowByKey[key],
+                  let parts = Self.sidecarRows(for: item, stillKey: key, rowByKey: rowByKey)
+            else { continue }
             if let pair = item.livePairKey, brokenPairs.contains(pair) { continue }
-            items.append(EligibleItem(catalogItem: item, record: record))
+            items.append(EligibleItem(catalogItem: item, record: record, sidecarRecords: parts))
         }
         return EligibleSet(items: items)
+    }
+
+    /// The rows recording `item`'s sidecars, in order, or nil if one is missing. An edit file
+    /// (or other non-video sidecar) whose size on the device differs from the stored file was
+    /// changed on the phone since the import, so it counts as missing. `rowByKey` holds rows
+    /// not yet deleted from the device.
+    static func sidecarRows(
+        for item: CatalogItem, stillKey: String, rowByKey: [String: ItemRecord]
+    ) -> [ItemRecord]? {
+        var rows: [ItemRecord] = []
+        for (sidecar, key) in zip(item.sidecars, sidecarKeys(stillKey: stillKey, sidecars: item.sidecars)) {
+            guard let row = rowByKey[key] else { return nil }
+            if sidecar.kind != .liveVideo, row.sizeBytes != sidecar.catalogSize { return nil }
+            rows.append(row)
+        }
+        return rows
     }
 
     /// Keys that occur more than once.
@@ -133,6 +159,8 @@ public struct DeletionResult: Sendable {
 public struct DeletionExecutor: Sendable {
     static let pairFailedReason = "Live Photo pair partner failed verification or is no longer on the iPhone"
     static let duplicateReason = "Duplicate item on iPhone; not deleted for safety"
+    static let sidecarMissingReason =
+        "Its Live Photo video or edit file is not in the library (or changed on the iPhone); not deleted"
 
     public init() {}
 
@@ -169,7 +197,6 @@ public struct DeletionExecutor: Sendable {
         // 2–3. Keep items still on the device, then re-hash their library files.
         var ok: [EligibleItem] = []
         var badPairs: Set<String> = []
-        let fm = FileManager.default
         for item in confirmed {
             let baseKey = deviceFileKey(deviceID: source.deviceID, item: item.catalogItem)
             let key = item.record.deviceFileKey ?? baseKey
@@ -189,29 +216,43 @@ public struct DeletionExecutor: Sendable {
                 if let pair = freshItem.livePairKey ?? item.record.livePairKey { badPairs.insert(pair) }
                 continue
             }
-            let current = EligibleItem(catalogItem: freshItem, record: item.record)
             let pair = freshItem.livePairKey ?? item.record.livePairKey
 
-            // A stored path or hash that fails validation is never trusted (SEC-3).
-            guard LibraryPath.isValidSHA256(item.record.sha256),
-                  let url = LibraryPath.url(for: item.record.relativePath, in: library.root)
-            else {
-                result.mismatched.append(current)
+            // Deleting the item deletes the sidecars the phone lists for it now, so each of
+            // those must be in the library (read fresh: one may have appeared since the plan).
+            let sidecarRecords: [ItemRecord]
+            do {
+                let partKeys = sidecarKeys(stillKey: key, sidecars: freshItem.sidecars)
+                var rowByKey: [String: ItemRecord] = [:]
+                for row in try library.index.items(deviceFileKeys: Set(partKeys))
+                where row.deletedFromDeviceAt == nil {
+                    if let k = row.deviceFileKey, rowByKey[k] == nil { rowByKey[k] = row }
+                }
+                guard let rows = DeletionPlanner.sidecarRows(for: freshItem, stillKey: key, rowByKey: rowByKey)
+                else {
+                    result.failed.append((item, Self.sidecarMissingReason))
+                    if let pair { badPairs.insert(pair) }
+                    continue
+                }
+                sidecarRecords = rows
+            } catch {
+                result.failed.append((item, "Could not read the library index: \(error)"))
                 if let pair { badPairs.insert(pair) }
                 continue
             }
-            if !fm.fileExists(atPath: url.path) {
+            let current = EligibleItem(catalogItem: freshItem, record: item.record, sidecarRecords: sidecarRecords)
+
+            // Re-hash the item's file and every sidecar file.
+            switch Self.verify([item.record] + sidecarRecords, in: library) {
+            case .ok:
+                ok.append(current)
+            case .missing:
                 result.missing.append(current)
                 if let pair { badPairs.insert(pair) }
-                continue
-            }
-            let hash = try? sha256(of: url)
-            if hash != item.record.sha256 {
+            case .mismatched:
                 result.mismatched.append(current)
                 if let pair { badPairs.insert(pair) }
-                continue
             }
-            ok.append(current)
         }
 
         // 4. A Live Photo pair is deleted whole or not at all.
@@ -246,9 +287,11 @@ public struct DeletionExecutor: Sendable {
         }
 
         // 7. Record the deletion in the index and the manifest.
+        // The phone deleted each item's sidecars with it: record those rows too.
         let at = now()
         do {
-            try library.index.markDeleted(itemIDs: deleted.compactMap(\.record.id), at: at)
+            let ids = deleted.flatMap { ([$0.record] + $0.sidecarRecords).compactMap(\.id) }
+            try library.index.markDeleted(itemIDs: ids, at: at)
         } catch {
             result.failed += deleted.map { ($0, "Deleted from iPhone but not recorded in the library: \(error)") }
             return result
@@ -258,11 +301,31 @@ public struct DeletionExecutor: Sendable {
                 ?? deviceFileKey(deviceID: source.deviceID, item: item.catalogItem)
             do {
                 try library.manifest.append(.deleted(deviceFileKey: key, sha256: item.record.sha256, at: at))
+                for row in item.sidecarRecords {
+                    guard let rowKey = row.deviceFileKey else { continue }
+                    try library.manifest.append(.deleted(deviceFileKey: rowKey, sha256: row.sha256, at: at))
+                }
                 result.deleted.append(item)
             } catch {
                 result.failed.append((item, "Deleted from iPhone but not written to the manifest: \(error)"))
             }
         }
         return result
+    }
+
+    private enum Verification { case ok, missing, mismatched }
+
+    /// Re-hashes each row's library file. A stored path or hash that fails validation is never
+    /// trusted (SEC-3) and counts as mismatched.
+    private static func verify(_ rows: [ItemRecord], in library: Library) -> Verification {
+        let fm = FileManager.default
+        for row in rows {
+            guard LibraryPath.isValidSHA256(row.sha256),
+                  let url = LibraryPath.url(for: row.relativePath, in: library.root)
+            else { return .mismatched }
+            if !fm.fileExists(atPath: url.path) { return .missing }
+            if (try? sha256(of: url)) != row.sha256 { return .mismatched }
+        }
+        return .ok
     }
 }
