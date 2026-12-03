@@ -329,8 +329,20 @@ Each task: write a failing regression test first (RED commit `[specship] M8.N te
 
 ### Task 8.4: Re-validate
 
-- [-] **Step 1 (Task 8.4):** Full `swift test` and `scripts/bundle.sh`; update build-status.json; re-run the code and alignment validators (fresh, independent) and record new verdicts.
+- [x] **Step 1 (Task 8.4):** Full `swift test` and `scripts/bundle.sh`; update build-status.json; re-run the code and alignment validators (fresh, independent) and record new verdicts.
 
 ### Task 8.5: Round-2 polish (non-blocking findings)
 
-- [ ] **Step 1–5 (Task 8.5):** (a) Twin safety (SEC-10 / code #1): a device_file_key shared by 2+ catalog items is "known" only when every twin has its own row (base key + `#handle` keys); otherwise the missing twins stay new. DeletionPlanner/Executor must never match a twin to another twin's row (match suffixed keys by handle; base-key row only for the first-imported handle). (b) Validate the dedup path with LibraryPath (SEC-8). (c) Space check excludes notOnDevice retries; plan shows their size separately. (d) Gate `--seed-demo` on `--fake-device`. (e) Pluralize "1 item" vs "N items" in day headers and banners. (f) README: K count and Everything retry behaviour.
+- [x] **Step 1–5 (Task 8.5):** (a) Twin safety (SEC-10 / code #1): a device_file_key shared by 2+ catalog items is "known" only when every twin has its own row (base key + `#handle` keys); otherwise the missing twins stay new. DeletionPlanner/Executor must never match a twin to another twin's row (match suffixed keys by handle; base-key row only for the first-imported handle). (b) Validate the dedup path with LibraryPath (SEC-8). (c) Space check excludes notOnDevice retries; plan shows their size separately. (d) Gate `--seed-demo` on `--fake-device`. (e) Pluralize "1 item" vs "N items" in day headers and banners. (f) README: K count and Everything retry behaviour.
+
+## Milestone 9: Live Photo sidecars (from real-iPhone probe, 2026-12-03)
+
+Findings: `.specship/artifacts/traces/m7-probe-live.txt`. Live Photo videos are `ICCameraFile.sidecarFiles` (MOV) on the still, never top-level; 99 stills also have an `.AAE` edit sidecar. groupUUID is shared between originals and `IMG_E*` edits, so it is NOT a pair key. Approved by user 2026-12-03.
+
+### Task 9.1: Sidecars in the catalog, import, deletion and UI
+
+- [ ] **Step 1–5 (Task 9.1):** (a) `CatalogItem` gains `sidecars: [SidecarItem]` (`handle`, `fileName`, `catalogSize`, `kind: .liveVideo | .adjustment`); `PhotoSource.downloadSidecar(_:of:into:)`. ICCPhotoSource maps `sidecarFiles` (MOV → liveVideo, AAE → adjustment) and downloads each sidecar via its own `requestDownload`; livePairKey comes from the still→sidecar link (not groupUUID); remove the name-based pairing fallback. (b) Planner: selectedBytes, space check and progress include sidecar sizes. (c) Executor: an item is imported only when the still AND every sidecar download+verify succeed (MOV via AVFoundation; AAE non-empty); files go in the same month folder sharing the still's final base name (`IMG_1234.HEIC` / `.MOV` / `.AAE`), collisions resolved for the whole group together; rows: still = livePhotoStill, video = livePhotoVideo, same livePairKey; AAE recorded as mediaKind `.other` with the pair key and hidden from the browser. Any sidecar failure → whole item failed, no rows, no files left. (d) Deletion: an item with sidecars is eligible only if all its rows exist and re-hash OK; delete the still (which removes its sidecars on the phone) once; totals include sidecar sizes. (e) FakePhotoSource / DemoPhotoSource support sidecars. (f) Copy: empty-state and README say "a folder on your Mac or an external drive". Tests: sidecar import, sidecar failure rolls back group, collision keeps group names aligned, deletion requires all parts, sizes include sidecars, AAE hidden in browser, mapping from a fake ICCameraFile-like struct.
+
+### Task 9.2: Re-validate
+
+- [ ] **Step 1 (Task 9.2):** Full `swift test`, `scripts/bundle.sh`, read-only `--probe` on the real iPhone shows sidecar totals; fresh code review of the 9.1 diff.
