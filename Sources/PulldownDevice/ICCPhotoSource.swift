@@ -56,6 +56,24 @@ public enum ICCMapping {
         return url
     }
 
+    /// The catalog values of one `ICCameraFile.sidecarFiles` entry.
+    public struct SidecarFileInfo: Sendable, Equatable {
+        public let handle: String
+        public let name: String?
+        public let fileSize: Int64
+
+        public init(handle: String, name: String?, fileSize: Int64) {
+            self.handle = handle
+            self.name = name
+            self.fileSize = fileSize
+        }
+    }
+
+    /// Maps a still's sidecar files to `SidecarItem`s (not implemented yet).
+    public static func sidecarItems(_ files: [SidecarFileInfo]) -> [SidecarItem] {
+        []
+    }
+
     static let stillExtensions: Set<String> = ["heic", "heif", "jpg", "jpeg"]
     static let movieExtensions: Set<String> = ["mov"]
     static let pairWindow: TimeInterval = 2
@@ -189,6 +207,12 @@ public final class ICCPhotoSource: NSObject, PhotoSource, @unchecked Sendable {
             throw SourceError.other("The iPhone returned an unsafe file name")
         }
         return url
+    }
+
+    public func downloadSidecar(
+        _ sidecar: SidecarItem, of item: CatalogItem, into directory: URL
+    ) async throws -> URL {
+        throw SourceError.other("sidecars not supported yet")
     }
 
     public func delete(_ items: [CatalogItem]) async throws -> [String: DeleteOutcome] {

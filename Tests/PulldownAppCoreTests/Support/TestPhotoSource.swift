@@ -66,6 +66,11 @@ actor TestPhotoSource: PhotoSource {
         return target
     }
 
+    /// Items here have no sidecars.
+    func downloadSidecar(_ sidecar: SidecarItem, of item: CatalogItem, into directory: URL) async throws -> URL {
+        throw SourceError.other("TestPhotoSource items have no sidecars")
+    }
+
     func delete(_ toDelete: [CatalogItem]) async throws -> [String: DeleteOutcome] {
         guard connected else { throw SourceError.disconnected }
         var outcomes: [String: DeleteOutcome] = [:]

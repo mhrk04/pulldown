@@ -59,6 +59,12 @@ public actor DemoPhotoSource: PhotoSource {
         return target
     }
 
+    public func downloadSidecar(
+        _ sidecar: SidecarItem, of item: CatalogItem, into directory: URL
+    ) async throws -> URL {
+        throw SourceError.other("sidecars not supported yet")
+    }
+
     public func delete(_ items: [CatalogItem]) async throws -> [String: DeleteOutcome] {
         guard connected else { throw SourceError.disconnected }
         let known = Set(try allEntries().map(\.item.handle))

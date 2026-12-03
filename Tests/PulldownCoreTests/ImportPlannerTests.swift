@@ -179,6 +179,46 @@ private func plan(
         #expect(byOwn.recordKeys["h-a"] == base + "#h-a")
     }
 
+    // M9.1: the selected size and the space check count sidecar bytes.
+    @Test func sizesIncludeSidecars() throws {
+        let still = CatalogItem(
+            handle: "h-live", fileName: "IMG_1.HEIC", catalogSize: 400_000_000,
+            creationDate: Date(timeIntervalSince1970: 1_700_000_000), uti: "public.heic", livePairKey: nil,
+            sidecars: [
+                SidecarItem(handle: "s-mov", fileName: "IMG_1.MOV", catalogSize: 500_000_000, kind: .liveVideo),
+                SidecarItem(handle: "s-aae", fileName: "IMG_1.AAE", catalogSize: 100_000_000, kind: .adjustment),
+            ])
+        #expect(still.totalSize == 1_000_000_000)
+        let plain = item("IMG_2.HEIC", day: 2, size: 500_000_000)
+        let p = try plan([still, plain], scope: .everything, freeBytes: 2_000_000_000)
+        #expect(p.selectedBytes == 1_500_000_000)
+        #expect(p.spaceCheck == .insufficient(shortBy: 500_000_000))
+        let retry = try plan([still], scope: .everything, skipped: [still])
+        #expect(retry.retryBytes == 1_000_000_000)
+    }
+
+    // M9.1: an item with sidecars is in the library only when every part has a row.
+    @Test func knownRequiresEverySidecarRow() throws {
+        let still = CatalogItem(
+            handle: "h-live", fileName: "IMG_1.HEIC", catalogSize: 10,
+            creationDate: Date(timeIntervalSince1970: 1_700_000_000), uti: "public.heic", livePairKey: nil,
+            sidecars: [
+                SidecarItem(handle: "s-mov", fileName: "IMG_1.MOV", catalogSize: 20, kind: .liveVideo),
+                SidecarItem(handle: "s-aae", fileName: "IMG_1.AAE", catalogSize: 5, kind: .adjustment),
+            ])
+        let key = deviceFileKey(deviceID: deviceID, item: still)
+        func planned(_ known: Set<String>) throws -> ImportPlan {
+            try ImportPlanner().plan(
+                catalog: [still], deviceID: deviceID, deviceName: "Test iPhone", scope: .everything,
+                knownKeys: known, freeBytes: 100_000_000_000, libraryPath: libraryPath)
+        }
+        #expect(try planned([key]).newItems.count == 1)
+        #expect(try planned([key, key + "|sidecar:liveVideo"]).newItems.count == 1)
+        let all = try planned([key, key + "|sidecar:liveVideo", key + "|sidecar:adjustment"])
+        #expect(all.newItems.isEmpty)
+        #expect(all.alreadyInLibrary == 1)
+    }
+
     // M8.5: iCloud-only retries don't count toward the space check.
     @Test func retriesExcludedFromSpaceCheck() throws {
         let new = item("IMG_1.HEIC", day: 1, size: 500_000_000)

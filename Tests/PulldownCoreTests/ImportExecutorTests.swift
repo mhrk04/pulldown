@@ -17,6 +17,29 @@ private func fake(
         uti: name.uppercased().hasSuffix(".MOV") ? "com.apple.quicktime-movie" : "public.jpeg")
 }
 
+private typealias FakeSidecar = FakePhotoSource.FakeSidecar
+
+/// A Live Photo still `<base>.HEIC` with a `<base>.MOV` sidecar and, if `aae` is given, a
+/// `<base>.AAE` edit sidecar. Sidecar handles are `<handle>/mov` and `<handle>/aae`.
+private func livePhoto(
+    _ base: String, _ created: Date, still: Data, mov: Data, aae: Data? = nil,
+    behavior: FakePhotoSource.FakeBehavior = .ok,
+    movBehavior: FakePhotoSource.SidecarBehavior = .ok,
+    aaeBehavior: FakePhotoSource.SidecarBehavior = .ok, handle: String? = nil
+) -> FakeItem {
+    let h = handle ?? "\(base).HEIC"
+    var sidecars = [FakeSidecar(name: "\(base).MOV", kind: .liveVideo, bytes: mov, behavior: movBehavior, handle: "\(h)/mov")]
+    if let aae {
+        sidecars.append(FakeSidecar(name: "\(base).AAE", kind: .adjustment, bytes: aae, behavior: aaeBehavior, handle: "\(h)/aae"))
+    }
+    return FakeItem(
+        name: "\(base).HEIC", size: Int64(still.count), created: created, bytes: still,
+        behavior: behavior, handle: h, uti: "public.heic", sidecars: sidecars)
+}
+
+private let movBytes = Data("MOV fake movie bytes".utf8)
+private let aaeBytes = Data("<plist>adjustments</plist>".utf8)
+
 private func source(_ items: [FakeItem], device: String = devA) -> FakePhotoSource {
     FakePhotoSource(deviceID: device, name: "iPhone \(device)", items: items)
 }
@@ -380,22 +403,142 @@ private func folder(_ date: Date) -> String {
         #expect(try lib.index.session(id: r.session.id)?.status == .completed)
     }
 
+    // M9.1 (migrated from two top-level items to a still with a MOV sidecar): real decoders.
     @Test func livePairKinds() async throws {
         let lib = try makeLibrary()
         let created = localDate(2024, 3, 5)
         let src = source([
-            fake("IMG_5.HEIC", created, try jpegData(seed: 5), pair: "p5"),
-            fake("IMG_5.MOV", created, try await movData(seconds: 1), pair: "p5"),
+            livePhoto("IMG_5", created, still: try jpegData(seed: 5), mov: try await movData(seconds: 1)),
+            // A "video" sidecar that is not a movie fails verification.
+            livePhoto("IMG_6", created, still: try jpegData(seed: 6), mov: try jpegData(seed: 66)),
         ])
-        let r = try await importAll(lib, src)
-        #expect(r.copied == 2)
-        let rows = try await allRows(lib, src)
+        let r = try await importAll(lib, src, inspector: MediaInspector())
+        #expect(r.copied == 1)
+        #expect(r.failed.map(\.item.handle) == ["IMG_6.HEIC"])
+        let key = deviceFileKey(deviceID: devA, item: try #require(try await src.catalog().first))
+        let rows = try lib.index.items(deviceFileKeys: [key, key + "|sidecar:liveVideo"])
         let byName = Dictionary(uniqueKeysWithValues: rows.map {
             (URL(fileURLWithPath: $0.relativePath).lastPathComponent, $0)
         })
         #expect(byName["IMG_5.HEIC"]?.mediaKind == .livePhotoStill)
         #expect(byName["IMG_5.MOV"]?.mediaKind == .livePhotoVideo)
-        #expect(rows.allSatisfy { $0.livePairKey == "p5" })
+        #expect(byName["IMG_5.MOV"]?.durationSeconds != nil)
+        #expect(rows.count == 2)
+        #expect(Set(rows.map(\.livePairKey)) == ["live:" + key])
+        #expect(!originals(lib).contains { $0.contains("IMG_6") })
+    }
+
+    // M9.1: a still with a Live video and an edit file is imported as one group.
+    @Test func sidecarImport() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 5)
+        let still = try jpegData(seed: 5)
+        let src = source([livePhoto("IMG_5", created, still: still, mov: movBytes, aae: aaeBytes)])
+        let r = try await importAll(lib, src)
+        #expect(r.copied == 1)
+        #expect(r.failed.isEmpty)
+        #expect(r.session.bytes == Int64(still.count + movBytes.count + aaeBytes.count))
+        let f = folder(created)
+        #expect(originals(lib) == ["\(f)/IMG_5.AAE", "\(f)/IMG_5.HEIC", "\(f)/IMG_5.MOV"])
+        #expect(await src.sidecarDownloads == ["IMG_5.HEIC/mov", "IMG_5.HEIC/aae"])
+
+        let key = deviceFileKey(deviceID: devA, item: try #require(try await src.catalog().first))
+        let videoKey = key + "|sidecar:liveVideo", editKey = key + "|sidecar:adjustment"
+        let rows = try lib.index.items(deviceFileKeys: [key, videoKey, editKey])
+        let byKey = Dictionary(uniqueKeysWithValues: rows.compactMap { r in r.deviceFileKey.map { ($0, r) } })
+        #expect(byKey[key]?.mediaKind == .livePhotoStill)
+        #expect(byKey[videoKey]?.mediaKind == .livePhotoVideo)
+        #expect(byKey[editKey]?.mediaKind == .other)
+        #expect(byKey[videoKey]?.relativePath == "Originals/\(f)/IMG_5.MOV")
+        #expect(Set(rows.map(\.livePairKey)) == ["live:" + key])
+        for row in rows {
+            #expect(try sha256(of: lib.root.appendingPathComponent(row.relativePath)) == row.sha256)
+        }
+        let imported: [String] = try manifestEntries(lib).compactMap {
+            if case .imported(let rec) = $0 { return rec.deviceFileKey } else { return nil }
+        }
+        #expect(Set(imported) == [key, videoKey, editKey])
+        #expect(incoming(lib).isEmpty)
+        // All parts recorded: nothing new next time.
+        #expect(try await planAll(src, library: lib).newItems.isEmpty)
+    }
+
+    // M9.1: any sidecar failure fails the whole item and leaves nothing behind.
+    @Test func sidecarFailureRollsBackGroup() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 5)
+        let src = source([
+            livePhoto("IMG_1", created, still: try jpegData(seed: 1), mov: movBytes, movBehavior: .fail),
+            livePhoto("IMG_2", created, still: try jpegData(seed: 2), mov: movBytes, aae: aaeBytes, aaeBehavior: .fail),
+            livePhoto("IMG_3", created, still: try jpegData(seed: 3), mov: Data("BAD movie".utf8), aae: aaeBytes),
+            livePhoto("IMG_4", created, still: try jpegData(seed: 4), mov: movBytes, aae: Data()),
+            // The still itself is iCloud-only: that is "not on this iPhone", not a failure.
+            livePhoto("IMG_5", created, still: try jpegData(seed: 5), mov: movBytes, behavior: .fail),
+            fake("IMG_6.JPG", created, try jpegData(seed: 6)),
+        ])
+        let r = try await importAll(lib, src)
+        #expect(r.session.status == .completed)
+        #expect(Set(r.failed.map(\.item.handle)) == ["IMG_1.HEIC", "IMG_2.HEIC", "IMG_3.HEIC", "IMG_4.HEIC"])
+        #expect(r.notOnDevice.map(\.handle) == ["IMG_5.HEIC"])
+        #expect(r.copied == 1)
+        #expect(try lib.index.itemCount() == 1)
+        #expect(originals(lib) == ["\(folder(created))/IMG_6.JPG"])
+        #expect(incoming(lib).isEmpty)
+        let imported = try manifestEntries(lib).filter {
+            if case .imported = $0 { return true } else { return false }
+        }
+        #expect(imported.count == 1)
+        // The failed items are offered again.
+        let next = try await planAll(src, library: lib)
+        #expect(next.newItems.count == 4)
+        #expect(next.notOnDevice.map(\.handle) == ["IMG_5.HEIC"])
+    }
+
+    // M9.1: a name collision moves the whole group to the same suffix.
+    @Test func collisionKeepsGroupNamesAligned() async throws {
+        let lib = try makeLibrary()
+        let d1 = localDate(2024, 3, 5), d2 = localDate(2024, 3, 6)
+        let dir = lib.originalsURL.appendingPathComponent(folder(d1), isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Only the video name is taken, by a different file.
+        let existing = Data("someone else's movie".utf8)
+        try existing.write(to: dir.appendingPathComponent("IMG_1.MOV"))
+
+        let src = source([
+            livePhoto("IMG_1", d1, still: try jpegData(seed: 1), mov: movBytes, aae: aaeBytes, handle: "h1"),
+            livePhoto("IMG_1", d2, still: try jpegData(seed: 2), mov: Data("other movie".utf8),
+                      aae: Data("<plist>other</plist>".utf8), handle: "h2"),
+        ])
+        let r = try await importAll(lib, src)
+        #expect(r.copied == 2)
+        let f = folder(d1)
+        #expect(originals(lib) == [
+            "\(f)/IMG_1-1.AAE", "\(f)/IMG_1-1.HEIC", "\(f)/IMG_1-1.MOV",
+            "\(f)/IMG_1-2.AAE", "\(f)/IMG_1-2.HEIC", "\(f)/IMG_1-2.MOV",
+            "\(f)/IMG_1.MOV",
+        ])
+        #expect(try Data(contentsOf: dir.appendingPathComponent("IMG_1.MOV")) == existing)
+        // Each group's rows share one base name.
+        for item in try await src.catalog() {
+            let key = deviceFileKey(deviceID: devA, item: item)
+            let rows = try lib.index.items(deviceFileKeys: [
+                key, key + "|sidecar:liveVideo", key + "|sidecar:adjustment"])
+            #expect(rows.count == 3)
+            let bases = Set(rows.map { URL(fileURLWithPath: $0.relativePath).deletingPathExtension().lastPathComponent })
+            #expect(bases.count == 1)
+        }
+    }
+
+    // M9.1: progress totals include sidecar bytes.
+    @Test func progressCountsSidecarBytes() async throws {
+        let lib = try makeLibrary()
+        let still = try jpegData(seed: 1)
+        let src = source([livePhoto("IMG_1", localDate(2024, 3, 5), still: still, mov: movBytes, aae: aaeBytes)])
+        let recorder = ProgressRecorder()
+        _ = try await importAll(lib, src, progress: { recorder.record($0) })
+        let total = Int64(still.count + movBytes.count + aaeBytes.count)
+        #expect(recorder.events.last?.totalBytes == total)
+        #expect(recorder.events.last?.completedBytes == total)
     }
 
     @Test func systemVolumeSpacePositive() throws {

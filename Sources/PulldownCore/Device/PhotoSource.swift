@@ -1,5 +1,33 @@
 import Foundation
 
+/// What a sidecar file attached to a catalog item is.
+public enum SidecarKind: String, Sendable, Codable {
+    /// The video half of a Live Photo (`.MOV`).
+    case liveVideo
+    /// A Photos edit file (`.AAE`).
+    case adjustment
+    /// Any other attached file. It is copied too, because deleting the item on the phone
+    /// removes it as well.
+    case other
+}
+
+/// A file the device stores with a catalog item and deletes together with it (for example a
+/// Live Photo's video). It is not a catalog item of its own.
+public struct SidecarItem: Sendable, Hashable {
+    /// Opaque per-connection handle, like `CatalogItem.handle`.
+    public let handle: String
+    public let fileName: String
+    public let catalogSize: Int64
+    public let kind: SidecarKind
+
+    public init(handle: String, fileName: String, catalogSize: Int64, kind: SidecarKind) {
+        self.handle = handle
+        self.fileName = fileName
+        self.catalogSize = catalogSize
+        self.kind = kind
+    }
+}
+
 /// One entry in a device's photo catalog, using only values the device reports.
 public struct CatalogItem: Sendable, Hashable {
     /// Opaque per-connection handle. Not stable across reconnects; match by `deviceFileKey` instead.
@@ -9,12 +37,16 @@ public struct CatalogItem: Sendable, Hashable {
     public let catalogSize: Int64
     public let creationDate: Date
     public let uti: String
-    /// Shared key linking a Live Photo's still and its paired video, if any.
+    /// Shared key linking two top-level catalog items that must be imported and deleted
+    /// together. No current source sets it: a Live Photo's video is a sidecar (`sidecars`).
     public let livePairKey: String?
+    /// Files stored with this item (Live Photo video, edit file). They are imported with it,
+    /// and deleting the item on the device deletes them too.
+    public let sidecars: [SidecarItem]
 
     public init(
         handle: String, fileName: String, catalogSize: Int64,
-        creationDate: Date, uti: String, livePairKey: String?
+        creationDate: Date, uti: String, livePairKey: String?, sidecars: [SidecarItem] = []
     ) {
         self.handle = handle
         self.fileName = fileName
@@ -22,7 +54,16 @@ public struct CatalogItem: Sendable, Hashable {
         self.creationDate = creationDate
         self.uti = uti
         self.livePairKey = livePairKey
+        self.sidecars = sidecars
     }
+
+    /// Catalog bytes of the item and all its sidecars.
+    public var totalSize: Int64 {
+        sidecars.reduce(catalogSize) { $0 + $1.catalogSize }
+    }
+
+    /// True if one of the sidecars is a Live Photo video.
+    public var hasLiveVideo: Bool { sidecars.contains { $0.kind == .liveVideo } }
 }
 
 public enum DeleteOutcome: Sendable, Equatable {
@@ -44,6 +85,8 @@ public protocol PhotoSource: Sendable {
     func catalog() async throws -> [CatalogItem]
     /// Downloads `item` into `directory` and returns the URL of the written file.
     func download(_ item: CatalogItem, into directory: URL) async throws -> URL
+    /// Downloads one sidecar of `item` into `directory` and returns the URL of the written file.
+    func downloadSidecar(_ sidecar: SidecarItem, of item: CatalogItem, into directory: URL) async throws -> URL
     /// Deletes `items` from the device. Result is keyed by handle.
     func delete(_ items: [CatalogItem]) async throws -> [String: DeleteOutcome]
 }

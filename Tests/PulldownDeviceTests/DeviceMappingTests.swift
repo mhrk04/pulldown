@@ -96,6 +96,25 @@ private func item(_ name: String, _ date: Date, key: String? = nil, uti: String 
     #expect(out[0].livePairKey?.lowercased() == "name:img_8")
 }
 
+// MARK: - sidecarItems (M9.1)
+
+@Test func sidecarMappingFromFileInfo() {
+    let files = [
+        ICCMapping.SidecarFileInfo(handle: "oid:1", name: "IMG_7.MOV", fileSize: 2_820_439),
+        ICCMapping.SidecarFileInfo(handle: "oid:2", name: "IMG_O7.aae", fileSize: 812),
+        ICCMapping.SidecarFileInfo(handle: "oid:3", name: "IMG_7.xyz", fileSize: 5),
+        ICCMapping.SidecarFileInfo(handle: "oid:4", name: nil, fileSize: 9),
+    ]
+    #expect(ICCMapping.sidecarItems(files) == [
+        SidecarItem(handle: "oid:1", fileName: "IMG_7.MOV", catalogSize: 2_820_439, kind: .liveVideo),
+        SidecarItem(handle: "oid:2", fileName: "IMG_O7.aae", catalogSize: 812, kind: .adjustment),
+        // Anything else is still copied: deleting the still on the phone deletes it too.
+        SidecarItem(handle: "oid:3", fileName: "IMG_7.xyz", catalogSize: 5, kind: .other),
+        SidecarItem(handle: "oid:4", fileName: "", catalogSize: 9, kind: .other),
+    ])
+    #expect(ICCMapping.sidecarItems([]).isEmpty)
+}
+
 // MARK: - deviceID
 
 @Test func deviceIDPreference() {

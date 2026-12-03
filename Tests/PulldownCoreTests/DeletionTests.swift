@@ -23,6 +23,19 @@ private func fake(
         uti: name.uppercased().hasSuffix(".MOV") ? "com.apple.quicktime-movie" : "public.jpeg")
 }
 
+private typealias FakeSidecar = FakePhotoSource.FakeSidecar
+
+/// A Live Photo still `<base>.HEIC` (handle == file name) with a `<base>.MOV` sidecar and, if
+/// `aae` is given, a `<base>.AAE` edit sidecar.
+private func livePhoto(_ base: String, _ created: Date, seed: Int, aae: Data? = nil) throws -> FakeItem {
+    var sidecars = [FakeSidecar(name: "\(base).MOV", kind: .liveVideo, bytes: Data("MOV bytes \(seed)".utf8))]
+    if let aae { sidecars.append(FakeSidecar(name: "\(base).AAE", kind: .adjustment, bytes: aae)) }
+    let still = try jpegData(seed: seed)
+    return FakeItem(
+        name: "\(base).HEIC", size: Int64(still.count), created: created, bytes: still,
+        uti: "public.heic", sidecars: sidecars)
+}
+
 /// `n` distinct JPEG photos IMG_1…IMG_n, oldest first, handle == file name.
 private func photos(_ n: Int) throws -> [FakeItem] {
     try (1...n).map { fake("IMG_\($0).JPG", localDate(2024, 3, $0), try jpegData(seed: $0)) }
@@ -143,30 +156,84 @@ private func deletedEntries(_ lib: Library) throws -> [(key: String, sha: String
         #expect(handles(result.mismatched) == ["IMG_1.JPG"])
     }
 
-    // TC-001-22
+    // TC-001-22 (M9.1: migrated to a still with a MOV sidecar). A changed video file keeps
+    // the still on the phone, because deleting the still deletes its video too.
     @Test func livePairAtomic() async throws {
         let lib = try makeLibrary()
         let created = localDate(2024, 3, 5)
         let src = source([
-            fake("IMG_5.HEIC", created, try jpegData(seed: 5), pair: "p5"),
-            fake("IMG_5.MOV", created, Data("MOV fake movie bytes for pair p5".utf8), pair: "p5"),
+            try livePhoto("IMG_5", created, seed: 5),
             fake("IMG_6.JPG", localDate(2024, 3, 6), try jpegData(seed: 6)),
         ])
         try await importAll(lib, src)
         let set = try await eligible(lib, src)
-        #expect(set.items.count == 3)
+        #expect(set.items.count == 2)
 
-        try corrupt(try libraryFile(set, lib, handle: "IMG_5.MOV"))
+        let still = try #require(set.items.first { $0.catalogItem.handle == "IMG_5.HEIC" })
+        let movURL = lib.root.appendingPathComponent(still.record.relativePath)
+            .deletingPathExtension().appendingPathExtension("MOV")
+        try corrupt(movURL)
         let result = await runDelete(set, lib, src)
 
         #expect(await src.deletedHandles == ["IMG_6.JPG"])
         #expect(handles(result.deleted) == ["IMG_6.JPG"])
-        #expect(handles(result.mismatched).contains("IMG_5.MOV"))
-        let heicMismatched = handles(result.mismatched).contains("IMG_5.HEIC")
-        let heicFailedForPair = result.failed.contains {
-            $0.0.catalogItem.handle == "IMG_5.HEIC" && $0.1.localizedCaseInsensitiveContains("pair")
-        }
-        #expect(heicMismatched || heicFailedForPair)
+        #expect(handles(result.mismatched) == ["IMG_5.HEIC"])
+    }
+
+    // M9.1: an item with sidecars is eligible only when every part has a row, and deleting it
+    // deletes the still once and records every part.
+    @Test func deletionRequiresAllParts() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 5)
+        let live = try livePhoto("IMG_5", created, seed: 5, aae: Data("<plist>edit</plist>".utf8))
+        let plain = fake("IMG_6.JPG", localDate(2024, 3, 6), try jpegData(seed: 6))
+        let src = source([live, plain])
+        try await importAll(lib, src)
+
+        let set = try await eligible(lib, src)
+        #expect(handles(set.items) == ["IMG_5.HEIC", "IMG_6.JPG"])
+        #expect(set.totalBytes == live.catalog.totalSize + plain.catalog.catalogSize)
+        #expect(live.catalog.totalSize > live.catalog.catalogSize)
+
+        // Without its video row, the still is not eligible.
+        let key = deviceFileKey(deviceID: devA, item: live.catalog)
+        let videoRow = try #require(try lib.index.items(deviceFileKeys: [key + "|sidecar:liveVideo"]).first)
+        try lib.index.db.execute("DELETE FROM items WHERE id = ?", [.int(try #require(videoRow.id))])
+        #expect(handles(try await eligible(lib, src).items) == ["IMG_6.JPG"])
+        // A stale set that still lists it deletes nothing for it.
+        let stale = await runDelete(set, lib, src)
+        #expect(await src.deletedHandles == ["IMG_6.JPG"])
+        #expect(stale.failed.map(\.0.catalogItem.handle) == ["IMG_5.HEIC"])
+        try lib.index.insertItem(videoRow)
+
+        let ready = try await eligible(lib, src)
+        #expect(handles(ready.items) == ["IMG_5.HEIC"])
+        let result = await runDelete(ready, lib, src)
+        #expect(handles(result.deleted) == ["IMG_5.HEIC"])
+        #expect(await src.deletedHandles == ["IMG_6.JPG", "IMG_5.HEIC"])
+        let keys = [key, key + "|sidecar:liveVideo", key + "|sidecar:adjustment"]
+        let rows = try lib.index.items(deviceFileKeys: Set(keys))
+        #expect(rows.count == 3)
+        #expect(rows.allSatisfy { $0.deletedFromDeviceAt == fixedNow })
+        #expect(Set(try deletedEntries(lib).map(\.key)).isSuperset(of: keys))
+    }
+
+    // M9.1: an edit file that changed on the phone since the import blocks the delete.
+    @Test func editedSidecarBlocksDelete() async throws {
+        let lib = try makeLibrary()
+        let created = localDate(2024, 3, 5)
+        let live = try livePhoto("IMG_5", created, seed: 5, aae: Data("<plist>edit</plist>".utf8))
+        let src = source([live])
+        try await importAll(lib, src)
+        let set = try await eligible(lib, src)
+        #expect(set.items.count == 1)
+
+        // Same still and video; the edit file was re-saved with other bytes.
+        await src.setItems([try livePhoto("IMG_5", created, seed: 5, aae: Data("<plist>edited again</plist>".utf8))])
+        #expect(try await eligible(lib, src).items.isEmpty)
+        let result = await runDelete(set, lib, src)
+        #expect(await src.deletedHandles.isEmpty)
+        #expect(result.deleted.isEmpty)
     }
 
     @Test func pairNotEligibleUnlessBothImported() async throws {
@@ -318,25 +385,24 @@ private func deletedEntries(_ lib: Library) throws -> [(key: String, sha: String
         #expect(dup.first?.0.catalogItem.fileName == "IMG_7.JPG")
     }
 
+    // M9.1 (migrated to sidecars): between plan and run the still gains a sidecar that is not
+    // in the library (an edit made on the phone). Deleting the still would delete it too.
     @Test func halfPresentLivePairNotDeleted() async throws {
         let lib = try makeLibrary()
         let created = localDate(2024, 3, 5)
-        let heic = fake("IMG_5.HEIC", created, try jpegData(seed: 5), pair: "p5")
-        let mov = fake("IMG_5.MOV", created, Data("MOV fake movie bytes for pair p5".utf8), pair: "p5")
+        let live = try livePhoto("IMG_5", created, seed: 5)
         let other = fake("IMG_6.JPG", localDate(2024, 3, 6), try jpegData(seed: 6))
-        let src = source([heic, mov, other])
+        let src = source([live, other])
         try await importAll(lib, src)
         let set = try await eligible(lib, src)
-        #expect(set.items.count == 3)
+        #expect(set.items.count == 2)
 
-        // The movie half vanishes from the device before the run.
-        await src.setItems([heic, other])
+        let edited = try livePhoto("IMG_5", created, seed: 5, aae: Data("<plist>edit</plist>".utf8))
+        await src.setItems([edited, other])
         let result = await runDelete(set, lib, src)
         #expect(await src.deletedHandles == ["IMG_6.JPG"])
         #expect(handles(result.deleted) == ["IMG_6.JPG"])
-        #expect(result.failed.contains {
-            $0.0.catalogItem.handle == "IMG_5.HEIC" && $0.1.localizedCaseInsensitiveContains("pair")
-        })
+        #expect(result.failed.map(\.0.catalogItem.handle) == ["IMG_5.HEIC"])
     }
 
     @Test func emptySetDeletesNothing() async throws {

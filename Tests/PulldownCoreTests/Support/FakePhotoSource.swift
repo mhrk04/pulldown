@@ -15,29 +15,61 @@ actor FakePhotoSource: PhotoSource {
         case disconnectMidWrite
     }
 
+    enum SidecarBehavior: Sendable {
+        case ok
+        /// The sidecar download throws `.other`.
+        case fail
+    }
+
+    /// A sidecar file (Live Photo video, edit file) attached to a fake item.
+    struct FakeSidecar: Sendable {
+        var sidecar: SidecarItem
+        var bytes: Data
+        var behavior: SidecarBehavior
+
+        /// Handle defaults to `sidecar:<name>`; catalog size equals the byte count.
+        init(
+            name: String, kind: SidecarKind, bytes: Data, behavior: SidecarBehavior = .ok,
+            handle: String? = nil, size: Int64? = nil
+        ) {
+            self.sidecar = SidecarItem(
+                handle: handle ?? "sidecar:\(name)", fileName: name,
+                catalogSize: size ?? Int64(bytes.count), kind: kind)
+            self.bytes = bytes
+            self.behavior = behavior
+        }
+    }
+
     struct FakeItem: Sendable {
         var catalog: CatalogItem
         var bytes: Data
         var behavior: FakeBehavior
+        var sidecars: [FakeSidecar]
 
-        init(catalog: CatalogItem, bytes: Data, behavior: FakeBehavior = .ok) {
-            self.catalog = catalog
+        init(catalog: CatalogItem, bytes: Data, behavior: FakeBehavior = .ok, sidecars: [FakeSidecar] = []) {
+            self.catalog = sidecars.isEmpty ? catalog : CatalogItem(
+                handle: catalog.handle, fileName: catalog.fileName, catalogSize: catalog.catalogSize,
+                creationDate: catalog.creationDate, uti: catalog.uti, livePairKey: catalog.livePairKey,
+                sidecars: sidecars.map(\.sidecar))
             self.bytes = bytes
             self.behavior = behavior
+            self.sidecars = sidecars
         }
 
         /// Convenience: handle defaults to `name`.
         init(
             name: String, size: Int64, created: Date, bytes: Data,
             behavior: FakeBehavior = .ok, livePairKey: String? = nil,
-            handle: String? = nil, uti: String = "public.data"
+            handle: String? = nil, uti: String = "public.data", sidecars: [FakeSidecar] = []
         ) {
             self.catalog = CatalogItem(
                 handle: handle ?? name, fileName: name, catalogSize: size,
-                creationDate: created, uti: uti, livePairKey: livePairKey
+                creationDate: created, uti: uti, livePairKey: livePairKey,
+                sidecars: sidecars.map(\.sidecar)
             )
             self.bytes = bytes
             self.behavior = behavior
+            self.sidecars = sidecars
         }
     }
 
@@ -53,6 +85,8 @@ actor FakePhotoSource: PhotoSource {
     /// Handles whose deletion reports `.failed`.
     var deleteFailures: Set<String> = []
     private(set) var deletedHandles: [String] = []
+    /// Sidecar handles in the order they were downloaded.
+    private(set) var sidecarDownloads: [String] = []
 
     init(deviceID: String, name: String, items: [FakeItem]) {
         self.deviceID = deviceID
@@ -101,6 +135,22 @@ actor FakePhotoSource: PhotoSource {
         return target
     }
 
+    func downloadSidecar(_ sidecar: SidecarItem, of item: CatalogItem, into directory: URL) async throws -> URL {
+        guard connected else { throw SourceError.disconnected }
+        guard let fake = items.first(where: { $0.catalog.handle == item.handle }),
+              let side = fake.sidecars.first(where: { $0.sidecar.handle == sidecar.handle })
+        else { throw SourceError.other("unknown sidecar handle \(sidecar.handle)") }
+        sidecarDownloads.append(sidecar.handle)
+        switch side.behavior {
+        case .ok:
+            let target = directory.appendingPathComponent(sidecar.fileName)
+            try side.bytes.write(to: target)
+            return target
+        case .fail:
+            throw SourceError.other("simulated sidecar download failure")
+        }
+    }
+
     func delete(_ toDelete: [CatalogItem]) async throws -> [String: DeleteOutcome] {
         guard connected else { throw SourceError.disconnected }
         var outcomes: [String: DeleteOutcome] = [:]
@@ -108,6 +158,7 @@ actor FakePhotoSource: PhotoSource {
             if deleteFailures.contains(entry.handle) {
                 outcomes[entry.handle] = .failed("simulated delete failure")
             } else if let index = items.firstIndex(where: { $0.catalog.handle == entry.handle }) {
+                // Like the phone, deleting an item removes its sidecars with it.
                 items.remove(at: index)
                 deletedHandles.append(entry.handle)
                 outcomes[entry.handle] = .deleted

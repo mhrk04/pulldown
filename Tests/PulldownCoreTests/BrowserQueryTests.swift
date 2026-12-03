@@ -150,6 +150,26 @@ struct BrowserQueryTests {
         #expect(sections[1].items.map(\.record.originalFilename) == ["B.HEIC", "A.HEIC"])
     }
 
+    // M9.1: an AAE edit file (kind .other) is never shown or counted.
+    @Test func aaeHiddenInBrowser() throws {
+        let library = try makeLibrary()
+        let date = bqDate(2025, 11, 14)
+        try library.index.insertItem(bqItem("IMG_1.HEIC", kind: .livePhotoStill, date: date, pair: "live:k"))
+        try library.index.insertItem(bqItem("IMG_1.MOV", kind: .livePhotoVideo, date: date, pair: "live:k"))
+        try library.index.insertItem(bqItem("IMG_1.AAE", kind: .other, date: date, pair: "live:k"))
+        try library.index.insertItem(bqItem("IMG_2.AAE", kind: .other, date: date, pair: "group:k2"))
+
+        let query = BrowserQuery(library: library)
+        let items = allItems(try query.sections(filter: .all, search: nil))
+        #expect(items.map(\.record.originalFilename) == ["IMG_1.HEIC"])
+        #expect(items.first?.pairedVideo?.originalFilename == "IMG_1.MOV")
+        #expect(allItems(try query.sections(filter: .all, search: "AAE")).isEmpty)
+        let c = try query.counts()
+        #expect(c.all == 1)
+        #expect(c.livePhotos == 1)
+        #expect(c.years == [2025: 1])
+    }
+
     @Test func livePairCollapsedToStill() throws {
         let library = try makeLibrary()
         let date = bqDate(2025, 11, 14)
