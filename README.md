@@ -2,7 +2,7 @@
 
 ## What Pulldown does
 
-Pulldown is a Mac app that copies the photos and videos stored on your iPhone to a folder on a drive you choose, usually an external disk. It connects over a USB cable. It remembers what it has already copied, so each import only copies new items. You can browse and search the copied photos in the app, even with the iPhone unplugged. When items are safely on the drive, Pulldown can delete them from the iPhone to free space, but only after you confirm.
+Pulldown is a Mac app that copies the photos and videos stored on your iPhone to a folder you choose, on your Mac or an external drive. It connects over a USB cable. It remembers what it has already copied, so each import only copies new items. You can browse and search the copied photos in the app, even with the iPhone unplugged. When items are safely on the drive, Pulldown can delete them from the iPhone to free space, but only after you confirm.
 
 ## Requirements
 
@@ -32,7 +32,7 @@ open build/Pulldown.app
 ## First run
 
 1. Open Pulldown and click **Choose Library Folder…**.
-2. Pick a folder on your external drive. Pulldown creates a folder named **Pulldown Library** inside it. If that folder already holds a Pulldown library, Pulldown opens it instead.
+2. Pick any folder on your Mac or an external drive. Pulldown creates a folder named **Pulldown Library** inside it. If that folder already holds a Pulldown library, Pulldown opens it instead.
 3. Connect the iPhone with the cable, straight into a port on the Mac. Don't go through a hub or dock.
 4. Unlock the iPhone. If it asks "Trust This Computer?", tap **Trust** and enter your passcode.
 5. If macOS asks for permission to access the iPhone or the drive, allow it.
@@ -47,16 +47,24 @@ To switch to another library later, use **File > Choose Library…** (Cmd+Shift+
 2. Pulldown reads the iPhone and shows how many items are new and how many are already in the library. It also shows the destination folder and the free space on the drive.
 3. Choose what to copy:
    - **Everything**: all new items.
-   - **Oldest**: the oldest N new items, by date. Items already in the library don't count toward N. A Live Photo's photo and video are kept together, so you may get one item more than N.
+   - **Oldest**: the oldest N new items, by date. Items already in the library don't count toward N. A Live Photo counts as one item.
 4. Click **Start**.
 
-If the drive doesn't have enough space, Pulldown won't start. It tells you how much space is missing.
+If the drive doesn't have enough space, Pulldown won't start. It tells you how much space is missing. Sizes include Live Photo videos.
 
 While the import runs, you see the item count, the amount copied, the speed and the time left. **Stop** is safe at any time. Every item already copied stays in the library.
 
 If the cable comes loose, the import ends and a banner says how many items were copied. Reconnect the iPhone and click **Import** again. Pulldown continues with the items that are left. At most the one item that was being copied at that moment is copied again.
 
 Running Import on an iPhone with nothing new copies nothing.
+
+## Live Photos
+
+On the iPhone, a Live Photo is a photo with its short video attached. A photo you edited on the iPhone also has an edit file (`.AAE`) attached. Pulldown copies these files with the photo, into the same folder and under the same name: `IMG_1234.HEIC`, `IMG_1234.MOV` and `IMG_1234.AAE`. If one of them can't be copied or checked, none of them is kept, and the photo shows up as failed in the import summary. The next import tries it again.
+
+The browser shows a Live Photo once, with **Play Live** for the video. Edit files are kept in the folder but not shown.
+
+Deleting a photo on the iPhone also deletes its video and edit file. So Free Up Space offers a photo only when all of its files are in the library, and it checks all of them before deleting. If you edit the photo on the iPhone after the import, Pulldown doesn't delete it.
 
 ## iCloud-only photos
 
@@ -74,7 +82,7 @@ What "safe" means:
 
 - The item has been copied and checked when it was imported.
 - Right before deleting, Pulldown reads the library file again and checks its checksum (SHA-256). If the file is missing or has changed, that item is not deleted.
-- The two halves of a Live Photo (photo and video) are deleted together, or not at all.
+- A Live Photo's video and a photo's edit file must be in the library and pass the same check, because the iPhone deletes them with the photo (see [Live Photos](#live-photos)). The size shown includes them.
 
 One action deletes every eligible item. You can't pick a subset.
 
@@ -117,6 +125,7 @@ Pulldown Library/
       2026-11/
         IMG_1234.HEIC
         IMG_1234.MOV        (video half of a Live Photo, same name)
+        IMG_1234.AAE        (edit file of the same photo, if it was edited)
         IMG_1234-1.HEIC     (a different photo with the same name)
   .pulldown/                (hidden; Pulldown's own data)
     library.json            (library ID and version)
@@ -126,9 +135,9 @@ Pulldown Library/
     incoming/               (files being copied; cleared on open)
 ```
 
-Photos are sorted into year and month folders by the date they were taken. If a photo has no date, the file date is used. File names are kept. A `-1`, `-2` and so on is added only when two different files would have the same name.
+Photos are sorted into year and month folders by the date they were taken. If a photo has no date, the file date is used. File names are kept. A `-1`, `-2` and so on is added only when two different files would have the same name. A photo, its video and its edit file always get the same suffix.
 
-The originals are plain files in normal folders. You can open, copy or back them up in Finder without Pulldown. Pulldown never changes them. The same file is never stored twice, even if it comes from a second iPhone.
+The originals are plain files in normal folders. You can open, copy or back them up in Finder without Pulldown. Pulldown never changes them. A photo without attached files is never stored twice, even if it comes from a second iPhone. A Live Photo that is already in the folder under the same name with the same bytes is reused, not copied again.
 
 ## Rebuild Index
 
@@ -202,7 +211,7 @@ Note: `--auto-flow freeup-result` really deletes. Use it only with `--fake-devic
 build/Pulldown.app/Contents/MacOS/Pulldown --probe
 ```
 
-A read-only check against a real iPhone. It waits up to 60 seconds for the iPhone, prints catalog counts, file types, sizes and dates, and downloads the smallest photo to `/tmp/pulldown-probe` (deleted afterwards). It never deletes or changes anything on the iPhone. It exits with 0 when it read a non-empty catalog, otherwise 1.
+A read-only check against a real iPhone. It waits up to 60 seconds for the iPhone, prints catalog counts, file types, sizes and dates, Live Photo video and edit file totals, and downloads the smallest photo to `/tmp/pulldown-probe` (deleted afterwards). It never deletes or changes anything on the iPhone. It exits with 0 when it read a non-empty catalog, otherwise 1.
 
 ### Commits and tags
 

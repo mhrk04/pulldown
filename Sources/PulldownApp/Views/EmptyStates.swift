@@ -8,7 +8,7 @@ struct NoLibraryView: View {
         ContentUnavailableView {
             Label("Choose a Library Folder", systemImage: "folder.badge.plus")
         } description: {
-            Text("Pick a folder on your external drive. Pulldown will create a “Pulldown Library” folder there.")
+            Text("Pick any folder on your Mac or an external drive. Pulldown will create a “Pulldown Library” folder there.")
         } actions: {
             Button("Choose Library Folder…", action: choose)
                 .buttonStyle(.borderedProminent)
