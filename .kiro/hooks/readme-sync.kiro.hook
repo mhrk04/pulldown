@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "name": "Keep README in step with user-visible copy",
+  "description": "When app views change, check that README.md still describes the behavior.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": ["Sources/PulldownApp/Views/**/*.swift"]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "A view file changed. Check that README.md (Importing, Free Up Space, Browsing, shortcuts) still matches the UI text and behavior. If not, list the exact README lines to update."
+  }
+}

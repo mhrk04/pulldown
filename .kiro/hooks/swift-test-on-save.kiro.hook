@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "name": "Run tests when core code changes",
+  "description": "After a PulldownCore or PulldownAppCore source file is saved, run swift test and report failures.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": ["Sources/PulldownCore/**/*.swift", "Sources/PulldownAppCore/**/*.swift"]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "Run `swift test` in the project root. If a test fails, show the failing test name and the first assertion message, and propose the smallest fix. Do not change tests to make them pass."
+  }
+}
