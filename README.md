@@ -225,3 +225,6 @@ git tag -n
 ## Status
 
 All features are built and tested against a simulated iPhone. Testing with a real iPhone is still pending.
+
+## License
+Pulldown is licensed under the [GNU AGPL-3.0](LICENSE). Commercial use is allowed, but you must publish the source of any version you distribute or run as a network service. If you need to use Pulldown in closed-source software, see [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md) for a paid commercial license.
