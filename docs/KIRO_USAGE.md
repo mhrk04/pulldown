@@ -12,7 +12,7 @@ Built in Kiro IDE during the Kiroween 2026 submission period (first commit Nov 3
 - The suite has about 190 tests (Swift Testing). Nearly all logic runs against `FakePhotoSource`, so real iPhone behavior (disconnects, iCloud-only items, Live Photo sidecars) is tested without hardware.
 
 ## Review and validation skills
-- Later milestones (M8.x) are fix rounds from fresh-context code review (gstack review style): twin-safe deletion, validated stored paths and hashes, atomic index rebuild, iCloud-only tracking.
+- Later milestones (M8.x) are fix rounds from fresh-context code review: twin-safe deletion, validated stored paths and hashes, atomic index rebuild, iCloud-only tracking.
 - M7.1 is a read-only probe run against a real iPhone, whose findings changed the Live Photo design (M9).
 
 ## Steering and hooks
